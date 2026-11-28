@@ -3,15 +3,22 @@
 **Owner** says who does it: **you** = a person at a terminal or in a web UI; **Claude** = can be done from Claude Code once access is in place.
 Tick items off here and commit, so the history shows when each was done.
 
-## Before the first real customer (2026-10-22)
+## Before the first real customer (2026-10-22, decisions 2026-11-27)
 The cluster is ready for test customers end to end. These are what's left before real ones:
-- [ ] **you:** How customers reach the login node from outside: a public address or port forward to anton, or another way. Then put the login address in `docs/user-guide.md`.
-- [ ] **you:** Your SSH login to anton: key or password (build plan 1.6)? Password logins must be off before anton is reachable from the internet.
-- [ ] **you:** Real prices (D29), what 1 credit is worth (D40), the terms (11.2), and a support contact for the guide.
-- [ ] **you:** Where alerts go (D34). `./cluster health` checks everything, but doesn't tell anyone yet. The same decision covers Slurm's job emails: no mail program yet, so slurmctld logs `Configured MailProg is invalid`.
-- [ ] **you:** Where off-site backups go (D39).
+- [ ] **you:** Your own account, as a normal customer: customer "Copper and Stone", you as its manager, 500 GB, up to 10 GPUs, a 10,000-credit grant. Waiting for your SSH public key. The same key goes on your admin login (next item).
+- [ ] **Customers log in over SSH to a public address** (decided 2026-11-27):
+  - **Claude, first:** the SSH lockdown (build plan 1.6). Your key on the `papaya` login (it has none today, so you log in with a password), then password logins and root logins off. Check that anton's public IPv6 address (`2600:6c82:100:d8:ae1f:6bff:fee8:1122`) isn't open to the internet already.
+  - **you / Albert:** a port forward on the office router (public `47.36.77.48`) to anton, and a name for it, e.g. `login.copperandstone.ai`. Then **Claude** puts the address in `docs/user-guide.md`.
+  - **Later:** MFA for SSH logins.
+- [ ] **Alerts and job emails go by email** (D34, decided 2026-11-27). **Claude:** a send-only mail setup on anton through Google Workspace, health alerts, the weekly test results, and Slurm's job emails (slurmctld logs `Configured MailProg is invalid` today). **you:** a Workspace account to send from (e.g. `cluster@copperandstone.ai`) with 2-Step Verification and an app password, and who gets the alerts.
+- [ ] **you:** Prices (D29), what 1 credit is worth (D40), the terms (11.2) and a support contact. Prepaid only, no billing later (decided 2026-11-27). Claude's proposal, to decide:
+  - **$0.40 per GPU-hour**, with its 5 cores and 24 GB. Vast.ai's RTX 5070 Ti listings had a median of about $0.31 in Nov 2026, without storage, and from hosts of mixed reliability.
+  - **$0.05 per GiB-month** of storage, on the month's peak, as now. **1 credit = $1.** Minimum top-up $100.
+  - **Terms:** prepaid credit, expires 12 months after purchase, no cash refunds. Jobs stop at zero, after a 10-minute grace period. Files are deleted 30 days after the balance goes negative, with email warnings first. **Files aren't backed up: keep your own copies.** Job scripts kept 60 days. No regulated data (health records, export-controlled data). Best effort, no uptime guarantee. Jobs lost to a node failure are refunded automatically. No mining, and no attacks on other networks.
+  - **Support:** `support@copperandstone.ai`, a Google Group that sends to you (and Albert).
+- [ ] **you:** Where off-site backups go (D39). Until then, customers' files aren't backed up at all (accepted 2026-11-27); the guide and the terms must say so.
 - [ ] **you + Albert:** The one-hour full-load test of all 10 GPUs (D47). Someone must be near the machine (heat, power).
-- [ ] **you:** Q8, a separate login machine. Today customers log in to anton, which is also the head node. The login-node limits and rules (SOP-145) make that safer, not safe.
+- [x] **you:** Q8: anton stays the login node (decided 2026-11-27). The login-node limits and rules (SOP-145) apply.
 - [ ] **Claude:** Rebuild Slurm with `libyaml-devel` and `json-c-devel`, for `--json`/`--yaml` output (SOP-151). Not needed for customers.
 - [ ] **Claude, with you around:** The package mirror on anton (build plan 3.1): tens of GB over the office network, before a second node or the first customer.
 

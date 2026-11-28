@@ -84,7 +84,8 @@ customers:
   - anton's upstream network is shared with other machines (plan D11), so "from the local network only" isn't private enough.
   - Until then, admin accounts log in with SSH keys from the local network. Later, they can log in only through a WireGuard VPN on anton (in the office too) and from the cluster network.
   - Root can't log in over SSH at all.
-  - Customers log in from the internet with SSH keys only, so a stolen customer key gives no route to an admin account.
+  - Customers log in from the internet with SSH keys only, so a stolen customer key gives no route to an admin account. They reach anton through a port forward from the office's public address (decided 2026-11-27).
+  - **MFA for SSH logins, later** (2026-11-27).
   - Before direct admin logins are switched off, the VPN login is tested and a way back in is checked (a screen and keyboard on anton, or its BMC).
 - **No internet for customers' jobs; admins can reach it** (decided 2026-10-19).
   - anton doesn't route traffic, so compute nodes have no direct internet, and nothing outside can reach a node.
@@ -314,7 +315,7 @@ Every routine admin task is a `./cluster` command. Each is plain code (Python pl
 - ~~Q5. Store job scripts?~~ → **decided:** yes, 60 days (section 8).
 - ~~Q6. Files at zero balance?~~ → **decided:** kept and charged; deleted after 30 days negative (section 9).
 - ~~Q7. Credit expiry~~ → **decided:** 12 months, soonest-expiring first; no free trials (section 9).
-- **Q8.** A separate login host for customers before the first customer (at minimum a VM on anton)? Today customers would log into anton, which holds the money records, every key and the admin tools. The review rates this the biggest risk.
+- ~~**Q8.** A separate login host for customers before the first customer (at minimum a VM on anton)?~~ → **decided 2026-11-27:** no, anton is the login node, with the login-node limits and network rules (SOP-145). Customers log into anton, which holds the money records, every key and the admin tools. The review rated this the biggest risk.
 - **Q9.** Keep customers' names and emails encrypted in the repo (Ansible Vault)? Today they'd be plain text in `customers.yml`, pushed to GitHub.
 - ~~**Q10.** How much software do we install?~~ → **decided 2026-10-21:** a shared default stack in `/cluster/software`, free and read-only, on the RAID over NFS (option A). That's Miniforge, PyTorch and its container image, with modules, plus Apptainer and the base packages. Customers install everything else themselves, on top (SOP-143, SOP-144). The discussion is kept below.
   - **Recommendation:** customers install everything themselves: pip and venvs, conda or micromamba, their own CUDA (12.8 or newer, for these GPUs), and containers. We install only what needs root:

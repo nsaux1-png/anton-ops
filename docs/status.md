@@ -29,12 +29,11 @@ Then send them their username, the login address and the guide.
 - `./cluster health`: one screen, exit code 1 if anything's wrong.
 - `./cluster test`: the whole suite, code tests plus live tests on the machines. It also runs every Sunday at 03:00.
 
-## Before the first real customer: your decisions
-See the top of [`todo.md`](todo.md):
-1. How customers reach the login node from outside: a public address or port forward. Then the login address goes in the guide.
-2. Your own SSH login to anton, key or password (1.6). Password logins go off before anton is reachable from the internet.
-3. Prices (D29) and what a credit is worth (D40), the terms, and a support contact.
-4. Where alerts go (D34), and where off-site backups go (D39).
+## Before the first real customer
+**2026-11-27.** Decided: customers log in over SSH through a port forward to anton (MFA later); alerts go by email; prepaid only; anton is the login node. See the top of [`todo.md`](todo.md) for the details and who does what:
+1. Your SSH key, then the SSH lockdown (1.6), then the port forward and a login name. The login address goes in the guide.
+2. A Google Workspace account to send alerts and job emails from.
+3. Prices (D29) and what a credit is worth (D40), the terms, and a support contact: Claude's proposal is in `todo.md`.
+4. Where off-site backups go (D39). Until then, customers' files aren't backed up.
 5. The one-hour full-load test of all 10 GPUs (D47), with someone near the machine.
-6. A separate login machine (Q8).
-7. douglas1's BMC (Linear COP-44, Albert). Until then, a reboot that goes wrong needs someone at the machine.
+6. douglas1's BMC (Linear COP-44): Albert's IPMI zone, once there's a secure way in. Until then, a reboot that goes wrong needs someone at the machine.

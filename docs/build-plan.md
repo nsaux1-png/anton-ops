@@ -18,7 +18,7 @@ Then commit and push. Status as of 2026-10-19.
 | 1.3 | **Admin web proxy on anton** (squid), on the cluster network only. Every request is logged. douglas1's `dnf` and admin shells use it. anton's firewall gets a separate zone for the cluster network, so cluster services never open on the upstream network. | 103 | | ✅ done 2026-10-19 |
 | 1.4 | **Network limits for customer jobs** on compute nodes: customer accounts (UID 2000 and up) can reach only the cluster network. That rules out the internet, the office network, the BMC and the admin proxy. Root and admin accounts aren't limited. | 104 | | ✅ done 2026-10-19 |
 | 1.5 | Time: anton serves time (chrony) to the cluster network; nodes sync from it | 105 | | ✅ done 2026-10-19 |
-| 1.6 | **SSH lockdown, moved up by the review:** password login off, no root login, then check from outside whether anton's public IPv6 address is reachable | 106 | Confirm you log in with an SSH key, not a password; run the outside check from your phone's hotspot | |
+| 1.6 | **SSH lockdown, moved up by the review:** password login off, no root login, then check from outside whether anton's public IPv6 address is reachable | 106 | Send your SSH public key (`papaya` has none, 2026-11-27); run the outside check from your phone's hotspot | Next: before the port forward for customers (decided 2026-11-27). MFA later. |
 | 1.7 | System logs kept on disk on every machine (the journal), so a failed boot leaves a record | 106 | | ✅ done 2026-10-21 |
 | 1.8 | Extra kernel options recorded in `nodes.yml` and checked (douglas1's GPU bring-up options) | 107 | | ✅ done 2026-10-21 |
 
@@ -89,7 +89,7 @@ Then commit and push. Status as of 2026-10-19.
 
 | # | What Claude does | SOP | You | Status |
 |---|---|---|---|---|
-| 8.1 | Node, GPU, disk and service health; email alerts | 171 | Say where alerts go (D34) | ◐ `./cluster health` done 2026-10-20; alerts wait for D34 |
+| 8.1 | Node, GPU, disk and service health; email alerts | 171 | A Workspace account to send from, with an app password, and who gets alerts | ◐ `./cluster health` done 2026-10-20; alerts by email (D34, decided 2026-11-27), waiting for the account |
 
 ## Phase 9: Backups
 **Tests written in this phase:** a backup restores into a scratch database and matches the original.
@@ -109,7 +109,7 @@ The tests themselves are written in each phase above. This phase only schedules 
 |---|---|---|---|---|
 | 11.1 | User guide (log in, submit jobs, checkpointing with signals, see costs) | | | ◐ written 2026-10-21 ([`user-guide.md`](user-guide.md), published at `/cluster/docs/guide.md`): software, scratch, Jupyter, mistakes. Login address, prices and support contact to be filled in |
 | 11.2 | Terms (prices, credits expire after 12 months, scripts kept 60 days, no regulated data) | | Have them reviewed | |
-| 11.3 | Separate login host for customers (design Q8), remove the temporary passwordless sudo, security review | | Decide Q8 | |
+| 11.3 | Remove the temporary passwordless sudo, security review | | | Q8 decided 2026-11-27: no separate login host, anton is the login node |
 | 11.4 | First friendly customer | | Pick one | |
 
 ## Later
