@@ -16,3 +16,4 @@ The timer runs as an admin account with sudo. When the temporary passwordless su
 ## History
 - 2026-10-20: timer installed (role `test_schedule`).
 - 2026-10-22: started by hand to try it under systemd, and **it had never been able to run**: SELinux won't let systemd execute a file in a home folder (`init_t` can't execute `user_home_t`), giving "Permission denied". It now starts `/usr/bin/python3 <repo>/cluster test`. New live test `test_schedule.py`: every timer is enabled with a next run, and each service starts a program systemd may execute.
+- 2026-11-27: every weekly run from 10-25 to 11-22 failed on one test, `cluster-tests-weekly has no next run`. systemd shows no next run while the timer's own service is running, and the weekly run checks its own timer. `test_schedule.py` now checks the next run only when the service isn't running, and always checks that the timer is active with a schedule ([ops log](../ops-log/2026-11-27-check-in.md)).

@@ -12,9 +12,16 @@ TIMERS = ["cluster-tests-weekly", "cluster-billing-hourly", "cluster-backup-nigh
 
 class Scheduled(unittest.TestCase):
     def test_every_timer_is_enabled_and_has_a_next_run(self):
+        """While a timer's own service is running, systemd shows no next run; it sets one when the run ends.
+        The weekly run checks its own timer, so this failed every Sunday from 2026-10-25 to 11-22."""
         for name in TIMERS:
             with self.subTest(timer=name):
                 self.assertEqual(run(HEAD, f"systemctl is-enabled {name}.timer").stdout.strip(), "enabled")
+                self.assertEqual(run(HEAD, f"systemctl is-active {name}.timer").stdout.strip(), "active")
+                calendar = run(HEAD, f"systemctl show -p TimersCalendar --value {name}.timer").stdout
+                self.assertIn("OnCalendar=", calendar, f"{name} has no schedule")
+                if run(HEAD, f"systemctl is-active {name}.service").stdout.strip() in ("active", "activating"):
+                    continue
                 next_run = run(HEAD, f"systemctl show -p NextElapseUSecRealtime --value {name}.timer").stdout.strip()
                 self.assertTrue(next_run and next_run != "n/a", f"{name} has no next run")
 
