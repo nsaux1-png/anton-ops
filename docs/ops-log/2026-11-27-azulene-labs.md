@@ -17,3 +17,8 @@ Nicolas's own account, set up exactly like a customer's (SOP-210, SOP-211). The 
 
 ## Notes
 - Each of the two commands ran the whole playbook twice (preview, then apply): about 14 minutes each for a change that touches a few dozen tasks. To be sped up (todo).
+
+## Found afterwards: anton is already reachable from the internet
+- Nicolas's laptop agent couldn't reach `192.168.5.200` from outside the office, and found an existing SSH config entry for `papaya@47.36.77.48` port `52200`. From anton, `47.36.77.48:52200` answers `SSH-2.0-OpenSSH_9.9`, so the office router forwards that port to anton's SSH.
+- sshd's log: `Accepted password for papaya from 108.67.148.46` at 17:13 and 23:03 (Nicolas, from outside). Failed or invalid-user attempts from 6 outside addresses since 2026-10-22, e.g. `47.245.131.237` on 11-23; fail2ban has banned 12 addresses in total.
+- So `papaya` logs in from the internet with a password: build plan 1.6 is urgent. Customer accounts are key-only, so `nj95` can use the same address.

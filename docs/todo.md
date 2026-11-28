@@ -11,7 +11,8 @@ The cluster is ready for test customers end to end. These are what's left before
 - [ ] **you, open:** allocations like NERSC's, where one person can charge to more than one project? Today a customer is one allocation, and a user belongs to one customer.
 - [ ] **Customers log in over SSH to a public address** (decided 2026-11-27):
   - **Claude, first:** the SSH lockdown (build plan 1.6). Your key on the `papaya` login (it has none today, so you log in with a password), then password logins and root logins off. Check that anton's public IPv6 address (`2600:6c82:100:d8:ae1f:6bff:fee8:1122`) isn't open to the internet already.
-  - **you / Albert:** a port forward on the office router (public `47.36.77.48`) to anton, and a name for it, e.g. `login.copperandstone.ai`. Then **Claude** puts the address in `docs/user-guide.md`.
+  - **Found 2026-11-27: the port forward already exists,** `47.36.77.48:52200` → anton's SSH. You've been logging in as `papaya` through it with a password, and outside scanners have found it (failed logins from 6 outside addresses since 10-22; fail2ban has banned 12). So the lockdown above is urgent, not "before going public".
+  - **you / Albert:** a name for it, e.g. `login.copperandstone.ai`. Then **Claude** puts the address in `docs/user-guide.md`.
   - **Later:** MFA for SSH logins.
 - [ ] **Alerts and job emails go by email** (D34, decided 2026-11-27). **Claude:** a send-only mail setup on anton through Google Workspace, health alerts, the weekly test results, and Slurm's job emails (slurmctld logs `Configured MailProg is invalid` today). **you:** a Workspace account to send from (e.g. `cluster@copperandstone.ai`) with 2-Step Verification and an app password, and who gets the alerts.
 - [ ] **you:** Prices (D29), what 1 credit is worth (D40), the terms (11.2) and a support contact. Prepaid only, no billing later (decided 2026-11-27). Claude's proposal, to decide:
