@@ -15,7 +15,7 @@ The cluster is ready for test customers end to end. These are what's left before
   - **$0.40 per GPU-hour**, with its 5 cores and 24 GB. Vast.ai's RTX 5070 Ti listings had a median of about $0.31 in Nov 2026, without storage, and from hosts of mixed reliability.
   - **$0.05 per GiB-month** of storage, on the month's peak, as now. **1 credit = $1.** Minimum top-up $100.
   - **Terms:** prepaid credit, expires 12 months after purchase, no cash refunds. Jobs stop at zero, after a 10-minute grace period. Files are deleted 30 days after the balance goes negative, with email warnings first. **Files aren't backed up: keep your own copies.** Job scripts kept 60 days. No regulated data (health records, export-controlled data). Best effort, no uptime guarantee. Jobs lost to a node failure are refunded automatically. No mining, and no attacks on other networks.
-  - **Support:** `support@copperandstone.ai`, a Google Group that sends to you (and Albert).
+  - **Support:** `nicolas@copperandstone.ai` (2026-11-27: there's no `support@` address).
 - [ ] **you:** Where off-site backups go (D39). Until then, customers' files aren't backed up at all (accepted 2026-11-27); the guide and the terms must say so.
 - [ ] **you + Albert:** The one-hour full-load test of all 10 GPUs (D47). Someone must be near the machine (heat, power).
 - [x] **you:** Q8: anton stays the login node (decided 2026-11-27). The login-node limits and rules (SOP-145) apply.
