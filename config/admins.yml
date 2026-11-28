@@ -1,0 +1,18 @@
+# Admin logins (SOP-108). Edit, commit, then: ./cluster apply --tags admin_access
+#
+# - Each admin account lists its SSH public keys, one per device (computer or phone), with the device in the
+#   key's comment. Losing a device means deleting one line.
+# - Every machine gets exactly these keys, in /etc/ssh/authorized_keys/<account> (root-owned). Keys in an
+#   admin's own ~/.ssh/authorized_keys are ignored, so nobody can add one on the side.
+# - The other machines also accept the head node's own key for that account (~/.ssh/id_ed25519.pub on
+#   anton), which ./cluster, Ansible and the tests log in with. It's added automatically.
+# - ./cluster refuses an admin with no keys (nobody could log in) and an admin key that's also a customer's:
+#   an agent that logs in as a customer must not be able to log in as an admin.
+# - Nobody logs in with a password, and root doesn't log in over SSH at all.
+
+admins:
+  papaya:
+    name: Nicolas Sawaya
+    keys:
+      - ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIGu0M05kVvBhKwXeexgx4RBmjkJdZejHmaPK9dlce1H5 nicolas admin mac
+      - ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIFexR7QYb6Ko4RwsyDpv9BJeUKq3ldnnfQAZaHVKGMPk nicolas admin personal phone

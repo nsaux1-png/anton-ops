@@ -1,0 +1,5 @@
+# Running sessions survive a reload: sshd's service only stops the listener (KillMode=process).
+- name: Reload sshd (admin logins)
+  ansible.builtin.systemd:
+    name: sshd
+    state: reloaded

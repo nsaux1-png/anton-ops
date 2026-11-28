@@ -13,6 +13,9 @@ all:
     storage_server: anton           # exports /raiddrive/cluster, mounted as /cluster everywhere (SOP-130)
     test_runner: papaya             # the admin account the weekly tests run as (SOP-191)
     test_repo: /home/papaya/cluster # the repo they run from
+    head_admin: papaya              # the admin account ./cluster runs as; its head-node key logs in to the others (SOP-108)
+    public_ssh_address: 47.36.77.48 # the office's public address: its router forwards public_ssh_port to anton's SSH
+    public_ssh_port: 52200          # (found 2026-11-27, set up before this repo)
   children:
     head:
       hosts:

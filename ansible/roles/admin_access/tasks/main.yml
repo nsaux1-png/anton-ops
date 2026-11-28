@@ -1,0 +1,75 @@
+# Admin logins on every machine (SOP-108). Keys only, from config/admins.yml, in root-owned files.
+# - Everyone's keys come from /etc/ssh/authorized_keys/<user>, admins and customers alike. Keys in anyone's
+#   own ~/.ssh/authorized_keys are ignored, so nobody can add one on the side.
+# - The other machines also take the head node's own key for head_admin, which ./cluster, Ansible and the
+#   tests log in with. Ansible reaches the compute nodes with that key, so the key files are written
+#   before sshd is told to read them, and a fresh login is tried at the end.
+# - No root logins over SSH, no passwords, no keyboard-interactive, no Kerberos (GSSAPI).
+- name: Folder for SSH keys
+  ansible.builtin.file:
+    path: /etc/ssh/authorized_keys
+    state: directory
+    owner: root
+    group: root
+    mode: "0755"
+
+- name: The head node's own key for {{ head_admin }}
+  ansible.builtin.slurp:
+    src: "~{{ head_admin }}/.ssh/id_ed25519.pub"
+  delegate_to: "{{ groups['head'][0] }}"
+  run_once: true
+  register: head_admin_key
+
+- name: Admin keys (config/admins.yml)
+  ansible.builtin.copy:
+    dest: "/etc/ssh/authorized_keys/{{ item.key }}"
+    content: "{{ (['# Managed by Ansible (ansible/roles/admin_access), SOP-108. Edit config/admins.yml instead.']
+                  + item.value['keys'] + head_key) | join('\n') ~ '\n' }}"
+    owner: root
+    group: root
+    mode: "0644"
+  vars:
+    head_key: "{{ [head_admin_key.content | b64decode | trim]
+                  if (item.key == head_admin and inventory_hostname not in groups['head']) else [] }}"
+  loop: "{{ admin_accounts | dict2items }}"
+  loop_control:
+    label: "{{ item.key }}"
+
+- name: No SSH key file for root
+  ansible.builtin.file:
+    path: /etc/ssh/authorized_keys/root
+    state: absent
+
+# sshd uses the first value it reads for each setting. This file is read first (sshd_config includes
+# sshd_config.d/*.conf at its top, and 01 sorts before 50-redhat.conf), so it wins outside Match blocks.
+- name: sshd logins, keys only
+  ansible.builtin.copy:
+    dest: /etc/ssh/sshd_config.d/01-cluster-logins.conf
+    content: |
+      # Managed by Ansible (ansible/roles/admin_access), SOP-108.
+      AuthorizedKeysFile /etc/ssh/authorized_keys/%u
+      PermitRootLogin no
+      KbdInteractiveAuthentication no
+      GSSAPIAuthentication no
+    owner: root
+    group: root
+    mode: "0600"
+    validate: /usr/sbin/sshd -t -f %s
+  notify: Reload sshd (admin logins)
+
+- name: The whole sshd config is valid
+  ansible.builtin.command: /usr/sbin/sshd -t
+  changed_when: false
+  check_mode: false
+
+- name: Reload sshd now, before the login check
+  ansible.builtin.meta: flush_handlers
+
+- name: A fresh login from the head node still works
+  ansible.builtin.command: >-
+    ssh -o BatchMode=yes -o ControlPath=none -o ConnectTimeout=10 {{ inventory_hostname }} true
+  delegate_to: "{{ groups['head'][0] }}"
+  become: false
+  changed_when: false
+  check_mode: false
+  when: inventory_hostname not in groups['head']

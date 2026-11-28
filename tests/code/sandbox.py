@@ -12,6 +12,7 @@ import tempfile
 
 REPO = os.path.dirname(os.path.dirname(os.path.dirname(os.path.realpath(__file__))))
 KEY = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOlIa7dt5DISYUNqy1KetIR7aipepSVvgF5WjS1QB/5c test@laptop"
+ADMIN_KEY = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIFkUG2e6Lv0b4pFv1k3XvVf8sHqzS0b4vNQm9uJk2YdZ admin test laptop"
 
 # Stand-in for ansible-playbook: a check run reports 1 change until a real run has happened.
 FAKE_PLAYBOOK = """#!/bin/bash
@@ -73,6 +74,12 @@ customers:
         name: Alice
         email: alice@acme.example
         ssh_key: {KEY}
+""")
+        self.write("config/admins.yml", f"""admins:
+  papaya:
+    name: Test admin
+    keys:
+      - {ADMIN_KEY}
 """)
         shutil.copy(os.path.join(REPO, "config", "rates.yml"), os.path.join(self.root, "config", "rates.yml"))
         for name in ("ansible/site.yml", "ansible/upgrade.yml", "config/nodes.yml"):

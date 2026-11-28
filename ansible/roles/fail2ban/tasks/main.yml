@@ -1,5 +1,7 @@
 # fail2ban on the login node (SOP-142): an address that fails to log in over SSH 5 times in 10 minutes
-# is blocked for an hour, by a firewalld rule. Local addresses and the cluster network are never blocked.
+# is blocked for an hour, by a firewalld rule. Local addresses and the cluster network are never blocked,
+# nor anton's own addresses: the live tests' refused logins come from them, and a login anton makes
+# through the public address arrives from the public address itself (SOP-108).
 - name: fail2ban, with firewalld doing the blocking
   ansible.builtin.dnf:
     name: [fail2ban-server, fail2ban-firewalld]
@@ -16,7 +18,7 @@
       bantime = 1h
       findtime = 10m
       maxretry = 5
-      ignoreip = 127.0.0.1/8 ::1 {{ cluster_network }}
+      ignoreip = 127.0.0.1/8 ::1 {{ cluster_network }} {{ upstream_ip }} {{ public_ssh_address }}
 
       [sshd]
       enabled = true

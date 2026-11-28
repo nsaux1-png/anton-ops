@@ -8,6 +8,10 @@
         accounts: "{{ lookup('file', playbook_dir ~ '/../config/customers.yml') | from_yaml
                       | cluster_accounts(lookup('file', playbook_dir ~ '/../config/uids.yml') | from_yaml) }}"
       tags: always
+    - name: Admin accounts and their SSH keys (config/admins.yml)
+      ansible.builtin.set_fact:
+        admin_accounts: "{{ (lookup('file', playbook_dir ~ '/../config/admins.yml') | from_yaml).admins }}"
+      tags: always
     - name: Software versions we pin (config/versions.yml)
       ansible.builtin.set_fact:
         slurm_version: "{{ (lookup('file', playbook_dir ~ '/../config/versions.yml') | from_yaml).slurm.version }}"
@@ -21,6 +25,8 @@
     - repos
     - accounts
     - customer_access
+    - role: admin_access
+      tags: admin_access
     - role: user_environment
       tags: user_environment
 
@@ -29,7 +35,8 @@
   become: true
   roles:
     - firewall
-    - fail2ban
+    - role: fail2ban
+      tags: fail2ban
     - time
     - admin_proxy
     - storage

@@ -6,7 +6,7 @@ Run:  ./cluster test --code
 import os
 import unittest
 
-from sandbox import Sandbox
+from sandbox import ADMIN_KEY, KEY, Sandbox
 
 
 class ClusterCommandTest(unittest.TestCase):
@@ -101,6 +101,22 @@ class ClusterCommandTest(unittest.TestCase):
         r = self.cluster("apply", "--yes")
         self.assertEqual(r.returncode, 2)
         self.assertIn("two letters (not i, l or o)", r.stdout)
+        self.assertEqual(self.box.calls_made(), [])
+
+    def test_apply_refuses_an_admin_key_that_is_a_customers(self):
+        self.box.write("config/admins.yml", self.box.read("config/admins.yml").replace(ADMIN_KEY, KEY))
+        self.box.git("commit", "-qam", "admin reuses kx47's key")
+        r = self.cluster("apply", "--yes")
+        self.assertEqual(r.returncode, 2, r.stdout)
+        self.assertIn("is also customer kx47's key", r.stdout)
+        self.assertEqual(self.box.calls_made(), [])
+
+    def test_apply_refuses_an_admin_with_no_keys(self):
+        self.box.write("config/admins.yml", "admins:\n  papaya:\n    name: Test admin\n    keys: []\n")
+        self.box.git("commit", "-qam", "no admin keys")
+        r = self.cluster("apply", "--yes")
+        self.assertEqual(r.returncode, 2, r.stdout)
+        self.assertIn("needs at least one key", r.stdout)
         self.assertEqual(self.box.calls_made(), [])
 
     def test_apply_refuses_unknown_customer_prices(self):
