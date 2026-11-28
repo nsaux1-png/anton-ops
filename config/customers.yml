@@ -68,4 +68,10 @@ customers:
     billing_email: "nicolas@azulenelabs.com"
     storage_gb: 500
     max_gpus: 10
-    users: {}
+    users:
+      nj95:
+        name: "Nicolas Sawaya"
+        email: "nicolas@azulenelabs.com"
+        ssh_key: "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIAXrJ+NcKhoqtUXcN4oyKcGsjcHHsLrjB+Yxflob9ze5 nicolas@azulenelabs.com"
+        role: "manager"
+        max_gpus: 10
