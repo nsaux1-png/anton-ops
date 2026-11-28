@@ -62,3 +62,10 @@ customers:
         email: "test-zz05@localhost"
         ssh_key_file: "/etc/cluster/test-keys/zz05.pub"
         role: "manager"
+
+  c6780:
+    name: "Azulene Labs"
+    billing_email: "nicolas@azulenelabs.com"
+    storage_gb: 500
+    max_gpus: 10
+    users: {}
