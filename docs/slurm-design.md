@@ -166,6 +166,20 @@ In practice each GPU's share has to be whole cores, because two customers never 
 - **Other limits** (from `customers.yml`): GPUs held at once per user and per customer, maximum job length (plan D23: 7 days, 1 hour default), and a cap on queued jobs per user.
 - **CPU nodes (later):** a default and maximum memory per core, billed with the same largest-share rule.
 
+### Job tiers (proposal, 2026-11-27, not decided)
+Today there's one partition, `gpu`, and every job is equal apart from fair share and waiting time. Proposed: four tiers on the same GPUs, each its own partition, so each can have its own price (billing weights are per partition, section 6).
+
+| Tier | Partition | Price (at a $0.40 base) | Limits | Can be stopped by |
+|---|---|---|---|---|
+| Low (preemptible) | `gpu-low` | $0.20 per GPU-hour (half) | none beyond the normal ones | any other tier |
+| Normal (default) | `gpu` | $0.40 | as today: up to 7 days | nothing |
+| Debug | `gpu-debug` | $0.40 | at most 2 hours, 1 GPU per job, 1 job per user, 2 GPUs in all | nothing |
+| High | `gpu-high` | $0.60 (1.5×) | **at most 10 high jobs queued or running in all, the number of GPUs** (the user, 2026-11-27); maybe also a per-customer cap | nothing |
+
+- **How:** low gets a lower `PriorityTier`, so the others preempt it (`PreemptType=preempt/partition_prio`). Normal, debug and high share a tier, so high and debug go first in the queue (a higher partition priority factor) but never stop a normal job. The cap on high is a partition QOS with `GrpSubmitJobs=10`. The customer's own QOS keeps its credit limit, because a partition QOS adds to the job's QOS and doesn't replace it.
+- **Preempted jobs:** `SIGTERM`, then 10 minutes (`GraceTime=600`), then `SIGKILL`. The job is requeued (`PreemptMode=REQUEUE`) and starts again when a GPU is free, so it should resume from a checkpoint. The minutes it ran are charged at the low price.
+- **Code changes:** `rates.yml` gets a price factor per partition, and billing and the credit limit use it. The guide gets a section on choosing a tier and handling `SIGTERM`. Tests: each tier's price is charged; a low job is preempted, gets `SIGTERM` and 10 minutes, and is requeued; high never stops normal; the 11th high job is refused; debug's limits.
+
 ## 8. What's recorded for each job
 **In Slurm's accounting (kept forever):**
 - **Who and where:** job ID, name, user, customer account, partition, QOS, working directory, node(s), and which GPUs.
