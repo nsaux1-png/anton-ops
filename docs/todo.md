@@ -5,7 +5,10 @@ Tick items off here and commit, so the history shows when each was done.
 
 ## Before the first real customer (2026-10-22, decisions 2026-11-27)
 The cluster is ready for test customers end to end. These are what's left before real ones:
-- [ ] **you:** Your own account, as a normal customer: customer "Copper and Stone", you as its manager, 500 GB, up to 10 GPUs, a 10,000-credit grant. Waiting for your SSH public key. The same key goes on your admin login (next item).
+- [x] **Claude, 2026-11-27:** your own account, as a normal customer: **Azulene Labs (`c6780`)**, you as `nj95`, its manager. 500 GB, up to 10 GPUs, a 10,000-credit grant ([ops log](ops-log/2026-11-27-azulene-labs.md)).
+- [ ] **Claude, next:** quotas on douglas1's scratch NVMe, per job (about 350 GB per GPU), with tests that fill past the limit. Asked for 2026-11-27, after the Azulene account.
+- [ ] **Claude:** `customer add` and `user add` run only the account steps, not the whole playbook twice (14 minutes each on 2026-11-27). Tests that a quick run leaves the machines as a full run would.
+- [ ] **you, open:** allocations like NERSC's, where one person can charge to more than one project? Today a customer is one allocation, and a user belongs to one customer.
 - [ ] **Customers log in over SSH to a public address** (decided 2026-11-27):
   - **Claude, first:** the SSH lockdown (build plan 1.6). Your key on the `papaya` login (it has none today, so you log in with a password), then password logins and root logins off. Check that anton's public IPv6 address (`2600:6c82:100:d8:ae1f:6bff:fee8:1122`) isn't open to the internet already.
   - **you / Albert:** a port forward on the office router (public `47.36.77.48`) to anton, and a name for it, e.g. `login.copperandstone.ai`. Then **Claude** puts the address in `docs/user-guide.md`.
