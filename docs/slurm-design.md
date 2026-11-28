@@ -164,6 +164,17 @@ In practice each GPU's share has to be whole cores, because two customers never 
 - **GPU nodes run GPU jobs only:** a job in `gpu` must ask for at least one GPU. Otherwise a CPU-only job could take the cores and memory and leave GPUs that nobody can use.
 - **Billing safety net:** `PriorityFlags=MAX_TRES` bills a job for the **largest share of the node** it holds, whether that's GPUs, cores or memory. With the fixed size per GPU this just equals the GPU count. It matters if we loosen the size later, and on CPU nodes: 1 core with all the RAM is billed as the whole node.
 - **Other limits** (from `customers.yml`): GPUs held at once per user and per customer, maximum job length (plan D23: 7 days, 1 hour default), and a cap on queued jobs per user.
+- **Limits in layers (requirement, the user 2026-11-27; design proposed, not built):** every per-user limit has a cluster default, which a company setting overrides, which a user setting overrides. Only admins set them, in `customers.yml` through `./cluster`; customers can't.
+  - **Today it doesn't work that way** (checked 2026-11-27):
+    - A user's GPU limit falls back to the cluster default (4) and skips the company: a company's `max_gpus` is only the company's total.
+    - The queued-jobs cap (500 per user) is one Ansible variable for everyone and can't be set per company or user.
+    - There's no limit on running jobs per user (GPUs limit it in practice), and job length (7 days) is set per partition only.
+  - **Proposed:** one `limits:` block with the same keys at all three levels, resolved user → company → `defaults`:
+    - `max_gpus` (GPUs held at once), `max_queued_jobs` (queued or running; an array of 100 counts as 100), `max_running_jobs`, `max_job_days`, and with the tiers `max_high_jobs`
+    - Company **totals** are different keys, so the two meanings can't be mixed up: `company_max_gpus`, `company_max_queued_jobs`, `company_max_high_jobs`.
+    - Proposed defaults: 4 GPUs, 500 queued, running not limited, 7 days, 3 high jobs; company totals not limited unless set.
+  - Slurm sets them on each user's association (`MaxTRES`, `MaxSubmitJobs`, `MaxJobs`, `MaxWallDurationPerJob`) and each company's (`GrpTRES`, `GrpSubmitJobs`). `./cluster user show <user>` prints each limit and which level it came from.
+  - Tests: every level wins over the one below; a company total caps users who'd each be allowed more; the live limits match the file; the 501st job is refused with a clear message; existing customers keep exactly the limits they have now.
 - **CPU nodes (later):** a default and maximum memory per core, billed with the same largest-share rule.
 
 ### Job tiers (proposal, 2026-11-27, not decided)
