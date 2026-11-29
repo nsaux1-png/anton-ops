@@ -179,7 +179,7 @@ class Limits(unittest.TestCase):
         self.assertIn("END", out, r.stderr)
         self.assertIn("STEP1-OK", out)
         self.assertRegex(out, r"STEP2 .*No space left on device", "the job's own limit didn't fire")
-        self.assertRegex(out, r"STEP3 +0 +/tmp", "chattr -p 0 didn't take (the escape this test needs)")
+        self.assertRegex(out, r"STEP3 +0 \S+ /tmp", "chattr -p 0 didn't take (the escape this test needs)")
         self.assertIn("STEP4-OK", out, "past the job's limit after the escape: the user quota is what's left")
         self.assertRegex(out, r"STEP5 .*Disk quota exceeded", "the user quota didn't hold")
 
