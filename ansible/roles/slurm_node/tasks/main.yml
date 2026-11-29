@@ -163,7 +163,7 @@
     enabled: true
     state: started
     daemon_reload: true
-  when: not (ansible_check_mode and (slurm_packages is changed or slurm_packages is skipped))   # first-run preview
+  when: not (ansible_check_mode and slurm_packages is mapping and (slurm_packages is changed or slurm_packages is skipped))   # first-run preview; not a mapping: a tagged run, slurm_common skipped
 
 # SELinux keeps sshd from reaching the job steps' sockets, which pam_slurm_adopt needs: a small policy
 # module allows exactly that (files/cluster_pam_slurm_adopt.te).
