@@ -23,7 +23,7 @@ In order. Done items move to the "Done" sections below, or are recorded in the o
    - the user guide with the real address and port, and "adding a second computer"
    - a code test that the welcome text matches the real setup (username, port, folders)
 3. [x] **2026-11-28, more than one key per customer user** (laptop plus phone). `ssh_key:` becomes `keys:`, a list with the device in each key's comment, as in `admins.yml`. Also check that customer keys really decode, as admin keys now do (today `ssh-ed25519 not a key!` passes).
-4. [ ] **Faster `customer add` and `user add`:** only the account steps, not the whole playbook twice (14 minutes each on 2026-11-27). Tests that a quick run leaves the machines as a full run would.
+4. [x] **2026-11-28, faster `customer add` and `user add`** (only the roles tagged `accounts`; `--full` for everything): only the account steps, not the whole playbook twice (14 minutes each on 2026-11-27). Tests that a quick run leaves the machines as a full run would.
 5. [x] **2026-11-28, price overrides per user, and each person sees only their own prices** (a user's discount comes off the company's price; reviewed three times) (asked 2026-11-28):
    - The order: default prices (`rates.yml`) → the company's (`rates:` / `discount_percent:` in `customers.yml`, exists today) → the user's own (new, same fields). Set by an admin only.
    - A user's override covers compute (GPU-hours, CPU-hours). Storage stays a company price, since the company's files share one limit.
@@ -44,8 +44,8 @@ In order. Done items move to the "Done" sections below, or are recorded in the o
    - `llama.cpp`: GPU build, for running GGUF models
    - more everyday tools on every machine: `ninja`, GCC 14 (`gcc-toolset-14`), `pigz`, `nvtop`, `rclone`, `aria2`
    - **Later, when someone asks:** CUDA 12.9, vLLM, machine-learned potentials (MACE and similar), TensorFlow and RAPIDS images, LAMMPS for GPUs, CP2K and Quantum ESPRESSO, shared model weights (licences first). Licensed codes (VASP, Gaussian, ORCA, AMBER) customers bring themselves.
-8. [ ] **An agent guide:** `AGENTS.md` in each home folder and a line in the login message, telling an AI agent how to use the cluster (submit jobs, where to install, no internet in jobs, what costs credits).
-9. [ ] **Statements:** say that times are UTC.
+8. [x] **2026-11-28, an agent guide** (`docs/agents-guide.md`, at `/cluster/docs/AGENTS.md`, linked as `~/AGENTS.md`): `AGENTS.md` in each home folder and a line in the login message, telling an AI agent how to use the cluster (submit jobs, where to install, no internet in jobs, what costs credits).
+9. [x] **2026-11-28, statements and usage say their times are UTC.**
 10. [ ] **Things the system promises but doesn't do yet** (found 2026-11-28):
     - **Weekly tests that cope with customers' jobs:** two GPU tests failed on 2026-11-28 because `nj95`'s arrays held the GPUs. New tests skip, saying so, when GPUs are busy; the older ones should too, and the weekly result should show the skips.
     - **Slurm drains a node with a broken GPU** before the next job lands on it (`HealthCheckProgram`). Today `./cluster health` notices, but Slurm keeps sending jobs there and customers pay for them.

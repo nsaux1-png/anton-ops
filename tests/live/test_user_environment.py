@@ -117,6 +117,14 @@ class Building(unittest.TestCase):
 
 
 class FirstLogin(unittest.TestCase):
+    def test_the_agents_guide_is_there_and_linked_from_every_home(self):
+        import os
+        from helpers import REPO
+        with open(os.path.join(REPO, "docs", "agents-guide.md")) as f:
+            want = f.read()
+        self.assertEqual(as_user("cat /cluster/docs/AGENTS.md").stdout, want)
+        self.assertEqual(as_user("cat ~/AGENTS.md").stdout, want, "the home folder's AGENTS.md")
+
     def test_welcome_message_and_guide(self):
         for host in LOGIN:
             with self.subTest(host=host):

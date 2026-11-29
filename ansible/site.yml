@@ -1,4 +1,7 @@
 # Everything ./cluster apply sets up. Plays and roles run in the order listed.
+# Tag "accounts": every role that reads customers.yml. ./cluster customer add|set and user add|set|key|...
+# apply only these (SOP-210), which a full apply then finds nothing left to do for (the settle check and
+# tests/live/test_new_user.py).
 - name: Every machine
   hosts: all
   become: true
@@ -23,10 +26,12 @@
     - role: kernel_args
       tags: kernel_args
     - repos
-    - accounts
-    - customer_access
+    - role: accounts
+      tags: accounts
+    - role: customer_access
+      tags: accounts
     - role: admin_access
-      tags: admin_access
+      tags: [admin_access, accounts]
     - role: user_environment
       tags: user_environment
 
@@ -40,13 +45,16 @@
     - time
     - admin_proxy
     - storage
-    - customer_storage
+    - role: customer_storage
+      tags: accounts
     - nvidia_repo         # NVML headers for building Slurm
     - slurm_common
     - slurm_db
     - slurm_controller
-    - slurm_accounts
-    - billing
+    - role: slurm_accounts
+      tags: accounts
+    - role: billing
+      tags: accounts
     - shared_software
     - backup
     - test_schedule
@@ -55,7 +63,8 @@
   hosts: login_nodes
   become: true
   roles:
-    - login_node
+    - role: login_node
+      tags: accounts
 
 - name: Compute nodes
   hosts: compute
@@ -64,7 +73,8 @@
     - egress
     - time
     - shared_storage
-    - scratch
+    - role: scratch
+      tags: accounts
     - slurm_common
     - slurm_node
 

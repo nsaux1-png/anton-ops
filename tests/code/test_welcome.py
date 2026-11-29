@@ -121,8 +121,13 @@ class Welcome(unittest.TestCase):
     def test_the_guide_path_is_where_the_guide_is_put(self):
         with open(os.path.join(REPO, "ansible", "roles", "user_environment", "tasks", "main.yml")) as f:
             tasks = yaml.safe_load(f)
-        dests = [t["ansible.builtin.copy"]["dest"] for t in tasks if "ansible.builtin.copy" in t]
+        dests = []
+        for task in tasks:
+            if "ansible.builtin.copy" in task:
+                dest = task["ansible.builtin.copy"]["dest"]
+                dests += [dest.replace("{{ item.dest }}", i["dest"]) for i in task.get("loop", [])] or [dest]
         self.assertIn(welcome.GUIDE, dests)
+        self.assertIn("/cluster/docs/AGENTS.md", dests)
 
     def test_the_customers_guide_gives_the_same_address_port_and_contact(self):
         # The guide is written by hand; this keeps it from drifting from config/nodes.yml.
@@ -134,6 +139,23 @@ class Welcome(unittest.TestCase):
         self.assertIn(f"Port {s['port']}", guide)
         self.assertIn(s["support"], guide)
         self.assertNotIn("<login address>", guide)
+
+    def test_the_agents_guide_matches_the_real_setup(self):
+        with open(os.path.join(REPO, "docs", "agents-guide.md")) as f:
+            agents = f.read()
+        with open(os.path.join(REPO, "ansible", "roles", "slurm_common", "defaults", "main.yml")) as f:
+            slurm = yaml.safe_load(f)
+        with open(os.path.join(REPO, "config", "rates.yml")) as f:
+            rates = yaml.safe_load(f)
+        with open(welcome.NODES_FILE) as f:
+            node = yaml.safe_load(f)["all"]["children"]["compute"]["children"]["gpu_nodes"]["hosts"]["douglas1"]
+        for p in slurm["slurm_partitions"]:
+            self.assertRegex(agents, rf"`{p['name']}` \| {rates['tiers'][p['name']]}×", p["name"])
+        self.assertIn(f"about {node['scratch_gib_per_gpu']} GiB per GPU", agents)
+        self.assertIn(welcome.site()["support"], agents)
+        self.assertIn(welcome.GUIDE, agents)
+        self.assertIn("/cluster/docs/AGENTS.md", open(os.path.join(REPO, "ansible", "roles", "user_environment",
+                                                                   "templates", "welcome.j2")).read())
 
     def test_the_commands_it_names_are_customers_commands(self):
         with open(os.path.join(REPO, "ansible", "roles", "billing", "tasks", "main.yml")) as f:

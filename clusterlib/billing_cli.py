@@ -311,7 +311,7 @@ def print_statement(ledger, code, month, as_json=False):
                           "closing": s.closing,
                           "entries": [dict(e, created_at=e["created_at"].isoformat()) for e in s.lines]}, indent=2))
         return
-    print(f"Statement for {code}, {month} (credits)")
+    print(f"Statement for {code}, {month} (credits; times are UTC)")
     for label, value in (("Opening balance", s.opening), ("Top-ups", s.topups), ("Grants", s.grants),
                          ("Refunds", s.refunds), ("Adjustments", s.adjustments), ("Compute", -s.charges),
                          ("Storage", -s.storage), ("Expired", -s.expiries), ("Closing balance", s.closing)):
@@ -404,7 +404,7 @@ def cmd_customer_view(args, ledger, customers, uids, rates):
                                    ended_at=r["ended_at"].isoformat() if r["ended_at"] else None) for r in rows],
                              indent=2))
         else:
-            print(f"Jobs in {month}" + (f" for all of {code}" if manager else f" for {user}") + " (credits)")
+            print(f"Jobs in {month}" + (f" for all of {code}" if manager else f" for {user}") + " (credits; started, UTC)")
             for r in rows:
                 print(f"  {r['job_id']:>8} {r['username']:<6} {r['partition_name']:<6} {r['started_at']:%Y-%m-%d %H:%M} "
                       f"{r['charged_seconds'] // 60:>6} min  {r['units']:>3} units  {billing.show(r['charged']):>10}"

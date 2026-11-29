@@ -54,11 +54,14 @@
     mode: "0755"
   when: inventory_hostname == storage_server
 
-- name: The customers' guide, where they can read it
+- name: The customers' guide, and the short one for AI agents, where they can read them
   ansible.builtin.copy:
-    src: "{{ playbook_dir }}/../docs/user-guide.md"
-    dest: /cluster/docs/guide.md
+    src: "{{ playbook_dir }}/../docs/{{ item.src }}"
+    dest: "/cluster/docs/{{ item.dest }}"
     owner: root
     group: root
     mode: "0644"
+  loop:
+    - {src: user-guide.md, dest: guide.md}
+    - {src: agents-guide.md, dest: AGENTS.md}
   when: inventory_hostname == storage_server

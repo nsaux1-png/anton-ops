@@ -26,6 +26,17 @@
     label: "{{ item.0.name }}/{{ item.1 }}"
   when: not (ansible_check_mode and homes is changed)
 
+# The guide for AI agents, where they look first: a link in each home, made only if nothing is there (an
+# agent's or the user's own AGENTS.md is never replaced, and the user may delete the link).
+- name: AGENTS.md in home folders (a link, only where missing)
+  ansible.builtin.command:
+    cmd: ln -s /cluster/docs/AGENTS.md /raiddrive/cluster/home/{{ item.name }}/AGENTS.md
+    creates: /raiddrive/cluster/home/{{ item.name }}/AGENTS.md
+  loop: "{{ accounts.users }}"
+  loop_control:
+    label: "{{ item.name }}"
+  when: not (ansible_check_mode and homes is changed)
+
 # setgid: new files belong to the customer's group, so they count against the customer's limit.
 - name: Project folders, shared by each customer's users
   ansible.builtin.file:

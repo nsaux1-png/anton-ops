@@ -7,7 +7,7 @@ The day-to-day way to change who can use the cluster. Each command:
 2. commits it (the commit is pushed to GitHub)
 3. applies it to every machine, with the usual preview and question
 
-`--dry-run` only shows the change. `--yes` doesn't ask, for cron and agents. Every run is logged (SOP-001).
+`--dry-run` only shows the change. `--yes` doesn't ask, for cron and agents. Every run is logged (SOP-001). Each change applies only the parts that read `customers.yml` (the roles tagged `accounts` in `ansible/site.yml`: accounts, logins, storage, Slurm accounts, billing, the login node, scratch limits), which takes minutes instead of a quarter of an hour; `--full` applies everything. A code test checks that every role reading `customers.yml` has the tag.
 
 ## Commands
 | Task | Command |

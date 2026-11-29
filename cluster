@@ -505,6 +505,10 @@ def change_config(args, log, message, edit):
         f.write(after)
     commit(log, message, [cfg.CUSTOMERS_FILE])
     log.uncommitted = ""
+    if not args.full:
+        # Only the roles that read customers.yml (tag "accounts" in site.yml): minutes, not a quarter of an hour.
+        args.tags = "accounts"
+        log.say("Applying the parts that read customers.yml (tag accounts; --full for everything).")
     return run_playbook(args, log, "site.yml")
 
 
@@ -837,6 +841,8 @@ def build_parser():
     def change_options(p):
         p.add_argument("--dry-run", action="store_true", help="only show the change")
         p.add_argument("--yes", action="store_true", help="don't ask (for cron and agents)")
+        p.add_argument("--full", action="store_true",
+                       help="apply everything afterwards, not only the parts that read customers.yml")
         p.set_defaults(limit=None, tags=None, allow_dirty=False)
 
     p = sub.add_parser("user", help="customers' users: ask-for-key, add, welcome, set, key, suspend, resume, remove, list")

@@ -72,6 +72,32 @@ class UserCommands(unittest.TestCase):
         r = self.cluster("user", "welcome", "nobody")
         self.assertEqual(r.returncode, 2)
 
+    def test_config_changes_apply_only_the_roles_that_read_customers_yml(self):
+        r = self.cluster("user", "suspend", "kx47", "--yes")
+        self.assertEqual(r.returncode, 0, r.stdout)
+        calls = self.box.calls_made()
+        self.assertEqual(len(calls), 3, calls)
+        self.assertTrue(all("--tags accounts" in c for c in calls), calls)
+        r = self.cluster("user", "resume", "kx47", "--yes", "--full")
+        self.assertTrue(all("--tags" not in c for c in self.box.calls_made()[3:]))
+
+    def test_every_role_that_reads_customers_yml_is_tagged(self):
+        import glob
+        import os
+        import re
+        import yaml
+        repo = os.path.dirname(os.path.dirname(os.path.dirname(os.path.realpath(__file__))))
+        with open(os.path.join(repo, "ansible", "site.yml")) as f:
+            plays = yaml.safe_load(f)
+        tagged = {r["role"] for p in plays for r in p.get("roles", [])
+                  if isinstance(r, dict) and "accounts" in ([r["tags"]] if isinstance(r.get("tags"), str) else r.get("tags", []))}
+        readers = set()
+        for path in glob.glob(os.path.join(repo, "ansible", "roles", "*", "*", "*")):
+            if path.endswith((".yml", ".j2")) and re.search(r"\baccounts(\.|\s*\|)", open(path).read()):
+                readers.add(path.split(os.sep)[-3])
+        self.assertTrue(readers)
+        self.assertEqual(readers - tagged, set(), "roles that read customers.yml but a config change wouldn't apply")
+
     def test_user_add_to_unknown_customer_changes_nothing(self):
         before = self.commits()
         r = self.cluster("user", "add", "c7777", "--name", "X", "--email", "x@y.example", "--key", KEY, "--yes")
