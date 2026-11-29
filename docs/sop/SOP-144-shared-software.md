@@ -78,4 +78,5 @@ Asked for 2026-11-28: "typical HPC software", so people use less of their storag
 - Everything: remove the `shared_software` role from `ansible/site.yml`, then delete `/cluster/software/*` except the folder itself.
 
 ## History
+- 2026-11-28: round 2 in `versions.yml` (`envs:` and `cuda:`): `ml`, `jax`, `chem`, `gromacs`, `llama.cpp` as conda environments, each with its CUDA version fixed while solving, and `cuda/13.0` from NVIDIA's runfile (MD5 checked). Live tests: `tests/live/test_software_round2.py`, real GPU work for each.
 - 2026-10-21: first version. Built Miniforge 26.7.2-1, PyTorch 2.14.1 for CUDA 13.0 and the matching image in 270 s; 12 live tests. Proof run: Miniforge and all module files deleted, `check` failed, one `build` restored them.

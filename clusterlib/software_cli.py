@@ -54,7 +54,7 @@ def sha256(path):
     return h.hexdigest()
 
 
-def build_env(tmp):
+def build_env_vars(tmp):
     """Downloads and unpacking go to the build folder on the RAID, not anton's system disk."""
     return dict(os.environ, TMPDIR=tmp, APPTAINER_TMPDIR=tmp, PIP_NO_CACHE_DIR="1")
 
@@ -76,14 +76,14 @@ def build_miniforge(stack, tmp):
     digest = sha256(installer)
     if digest != stack.spec["sha256"]:
         raise sw.SoftwareError(f"miniforge {stack.version}: checksum {digest} isn't the pinned one")
-    run(["bash", installer, "-b", "-p", stack.path], env=build_env(tmp))
+    run(["bash", installer, "-b", "-p", stack.path], env=build_env_vars(tmp))
     with open(os.path.join(stack.path, ".condarc"), "w") as f:
         f.write(CONDARC)
     write_marker(stack, sha256=digest)
 
 
 def build_pytorch(stack, miniforge, tmp):
-    env = build_env(tmp)
+    env = build_env_vars(tmp)
     env["CONDA_PKGS_DIRS"] = os.path.join(miniforge.path, "pkgs")   # the shared conda's own cache, while root builds
     run([os.path.join(miniforge.path, "bin", "conda"), "create", "-y", "-p", stack.path,
          f"python={stack.spec['python']}", "pip", "--override-channels", "-c", "conda-forge"], env=env)
@@ -95,10 +95,62 @@ def build_pytorch(stack, miniforge, tmp):
     write_marker(stack, packages=frozen.split())
 
 
+def build_env(stack, miniforge, tmp):
+    """A conda environment from conda-forge (versions.yml envs:), then pip steps on top. Its CUDA version is
+    fixed while solving (cuda-version, and CONDA_OVERRIDE_CUDA: anton, where it's built, has no GPU), so
+    nothing in it needs a newer CUDA than the driver runs. What went in is recorded next to it."""
+    spec = stack.spec
+    env = build_env_vars(tmp)
+    env["CONDA_PKGS_DIRS"] = os.path.join(miniforge.path, "pkgs")
+    conda = os.path.join(miniforge.path, "bin", "conda")
+    wanted = [f"python={spec['python']}", "pip"] + list(spec.get("conda") or [])
+    if spec.get("cuda"):
+        env["CONDA_OVERRIDE_CUDA"] = str(spec["cuda"])
+        wanted.append(f"cuda-version={spec['cuda']}")
+    run([conda, "create", "-y", "-p", stack.path, "--override-channels", "-c", "conda-forge"] + wanted, env=env)
+    pip = os.path.join(stack.path, "bin", "pip")
+    for step in spec.get("pip") or []:
+        cmd = [pip, "install"] + (["--index-url", step["index"]] if step.get("index") else [])
+        cmd += ["--no-deps"] if step.get("no_deps") else []
+        run(cmd + list(step["packages"]), env=env)
+    explicit = subprocess.run([conda, "list", "-p", stack.path, "--explicit"], check=True, capture_output=True,
+                              text=True, env=env).stdout
+    frozen = subprocess.run([pip, "freeze"], check=True, capture_output=True, text=True, env=env).stdout
+    with open(os.path.join(stack.path, "cluster-conda.txt"), "w") as f:
+        f.write(explicit)
+    with open(os.path.join(stack.path, "cluster-packages.txt"), "w") as f:
+        f.write(frozen)
+    write_marker(stack, packages=frozen.split())
+
+
+def md5(path):
+    h = hashlib.md5()
+    with open(path, "rb") as f:
+        for block in iter(lambda: f.read(1 << 20), b""):
+            h.update(block)
+    return h.hexdigest()
+
+
+def build_cuda(stack, tmp):
+    """NVIDIA's CUDA toolkit from its runfile, toolkit only (never a driver), into its own folder. NVIDIA
+    publishes MD5 sums only: that's checked, and the SHA-256 is recorded."""
+    runfile = os.path.join(tmp, "cuda.run")
+    say(f"downloading {stack.spec['runfile']}")
+    urllib.request.urlretrieve(stack.spec["runfile"], runfile)
+    digest = md5(runfile)
+    if digest != stack.spec["md5"]:
+        raise sw.SoftwareError(f"cuda {stack.version}: MD5 {digest} isn't NVIDIA's published one")
+    run(["sh", runfile, "--silent", "--toolkit", f"--installpath={stack.path}", f"--tmpdir={tmp}",
+         "--no-man-page", "--no-drm", "--no-opengl-libs"], env=build_env_vars(tmp))
+    if not os.path.exists(os.path.join(stack.path, "bin", "nvcc")):
+        raise sw.SoftwareError(f"cuda {stack.version}: no bin/nvcc after the install")
+    write_marker(stack, md5=digest, sha256=sha256(runfile))
+
+
 def build_container(stack, tmp):
     partial = stack.path + ".partial"
     os.makedirs(os.path.dirname(stack.path), exist_ok=True)
-    run(["apptainer", "pull", "--disable-cache", partial, stack.spec["image"]], env=build_env(tmp))
+    run(["apptainer", "pull", "--disable-cache", partial, stack.spec["image"]], env=build_env_vars(tmp))
     os.rename(partial, stack.path)
     write_marker(stack, sha256=sha256(stack.path))
 
@@ -158,13 +210,14 @@ def cmd_build(args, stacks):
         if is_built(s):
             say(f"{s.module or s.name}: already built")
             continue
-        if s.kind == "pytorch" and not is_built(miniforge):
+        if s.kind in ("pytorch", "env") and not is_built(miniforge):
             say(f"{s.module}: build miniforge first (./cluster software build miniforge)")
             return 1
         say(f"{s.module or s.name}: building in {s.path}")
         tmp = tempfile.mkdtemp(dir=tmp_root)
         try:
             {"miniforge": lambda: build_miniforge(s, tmp), "pytorch": lambda: build_pytorch(s, miniforge, tmp),
+             "env": lambda: build_env(s, miniforge, tmp), "cuda": lambda: build_cuda(s, tmp),
              "container": lambda: build_container(s, tmp)}[s.kind]()
         except (subprocess.CalledProcessError, sw.SoftwareError, OSError) as e:
             say(f"{s.module or s.name}: FAILED ({e}); removing what was half built")

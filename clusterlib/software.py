@@ -4,6 +4,8 @@ lives, and its module file and README. No network or root in here, so it has cod
 
   /cluster/software/miniforge/<version>/            conda for everyone (environments go in their own folders)
   /cluster/software/pytorch/<version>/              a conda environment: Python plus PyTorch's own wheels
+  /cluster/software/<name>/<version>/               more conda environments (versions.yml envs:): ml, jax, chem...
+  /cluster/software/cuda/<version>/                 NVIDIA's CUDA toolkit (nvcc), from its runfile
   /cluster/software/containers/<name>.sif           Apptainer images
   /cluster/software/modulefiles/<name>/<version>    what `module load` uses
   /cluster/software/README.md                       what's here and how to use it
@@ -18,6 +20,7 @@ a Python of its own, not a venv: a venv made from a venv wouldn't see the first 
 from dataclasses import dataclass, field
 
 ROOT = "/cluster/software"
+RESERVED_NAMES = {"miniforge", "pytorch", "cuda", "containers", "modulefiles"}
 MARKER = ".cluster-built"
 MINIFORGE_URL = "https://github.com/conda-forge/miniforge/releases/download/{v}/Miniforge3-{v}-Linux-x86_64.sh"
 
@@ -28,7 +31,7 @@ class SoftwareError(Exception):
 
 @dataclass
 class Stack:
-    kind: str                 # miniforge, pytorch, container
+    kind: str                 # miniforge, pytorch, env, cuda, container
     name: str                 # module name, or the image's name
     version: str
     path: str
@@ -63,6 +66,28 @@ def stacks(versions, root=ROOT):
                 raise SoftwareError(f"pytorch {p.get('version', '?')}: missing {key}")
         out.append(Stack("pytorch", "pytorch", p["version"], f"{root}/pytorch/{p['version']}", p,
                          bool(p.get("default"))))
+    envs = sw.get("envs") or []
+    if envs and not mf:
+        raise SoftwareError("the envs are built with miniforge: add software.miniforge")
+    for e in envs:
+        for key in ("name", "version", "python", "description"):
+            if key not in e:
+                raise SoftwareError(f"env {e.get('name', '?')} {e.get('version', '?')}: missing {key}")
+        if e["name"] in RESERVED_NAMES:
+            raise SoftwareError(f"env {e['name']}: that name is taken (a stack of its own kind)")
+        for step in e.get("pip") or []:
+            if not step.get("packages"):
+                raise SoftwareError(f"env {e['name']} {e['version']}: a pip step without packages")
+        out.append(Stack("env", e["name"], str(e["version"]), f"{root}/{e['name']}/{e['version']}", e,
+                         bool(e.get("default"))))
+    for c in sw.get("cuda") or []:
+        for key in ("version", "runfile", "md5"):
+            if key not in c:
+                raise SoftwareError(f"cuda {c.get('version', '?')}: missing {key}")
+        out.append(Stack("cuda", "cuda", str(c["version"]), f"{root}/cuda/{c['version']}", c, bool(c.get("default"))))
+    for name in {s.name for s in out if s.kind in ("env", "cuda")}:
+        if sum(1 for s in out if s.name == name and s.default) > 1:
+            raise SoftwareError(f"only one {name} version can be the default")
     for c in sw.get("containers") or []:
         if "@sha256:" not in c.get("image", ""):
             raise SoftwareError(f"container {c.get('name', '?')}: pin the image by digest (…@sha256:…)")
@@ -91,6 +116,23 @@ def module_text(stack, miniforge):
                 "}\n"
                 "conflict pytorch\n"
                 f"prepend-path PATH {stack.path}/bin\n")
+    if stack.kind == "env":
+        return (head +
+                f'module-whatis "{stack.spec["description"]}; Python {stack.spec["python"]}"\n'
+                "proc ModulesHelp { } {\n"
+                '    puts stderr "Add your own packages on top: python -m venv --system-site-packages ~/envs/mine"\n'
+                "}\n"
+                f"conflict {stack.name}\n"
+                f"prepend-path PATH {stack.path}/bin\n")
+    if stack.kind == "cuda":
+        return (head +
+                f'module-whatis "NVIDIA CUDA toolkit {stack.version}: nvcc and the CUDA libraries, for building GPU '
+                f'code (frameworks bring their own runtime)"\n'
+                "conflict cuda\n"
+                f"setenv CUDA_HOME {stack.path}\n"
+                f"setenv CUDA_PATH {stack.path}\n"
+                f"prepend-path PATH {stack.path}/bin\n"
+                f"prepend-path LD_LIBRARY_PATH {stack.path}/lib64\n")
     raise SoftwareError(f"no module file for {stack.kind}")
 
 
@@ -107,7 +149,9 @@ def readme_text(all_stacks, built):
     mods = [s for s in all_stacks if s.module and s.path in built]
     if mods:
         lines += ["## Modules (`module avail`, `module load <name>`)", ""]
-        lines += [f"- `module load {s.module}`" + (" (the default)" if s.default and s.kind == "pytorch" else "")
+        lines += [f"- `module load {s.module}`" + (" (the default)" if s.default and s.kind != "miniforge" else "")
+                  + (f": {s.spec['description']}" if s.kind == "env" else "")
+                  + (": NVIDIA's CUDA toolkit (nvcc), for building GPU code" if s.kind == "cuda" else "")
                   for s in mods]
         lines += ["", "Your own packages on top of a shared PyTorch:", "```bash",
                   "module load pytorch", "python -m venv --system-site-packages ~/envs/mine",

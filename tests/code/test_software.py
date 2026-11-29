@@ -35,6 +35,54 @@ class Stacks(unittest.TestCase):
             self.assertTrue(s.path.startswith(sw.ROOT + "/"))
         self.assertEqual(sum(1 for s in stacks if s.kind == "pytorch" and s.default), 1)
 
+    def test_round_2_envs_and_cuda(self):
+        stacks = {s.module: s for s in sw.stacks(VERSIONS) if s.module}
+        for module in ("ml/2026.11", "jax/0.12.1", "chem/2026.11", "gromacs/2026.3", "llama.cpp/9923", "cuda/13.0"):
+            self.assertIn(module, stacks)
+            self.assertTrue(stacks[module].default, module)
+        # one CUDA major per environment, and never newer than the driver runs (R580: 13.0)
+        for s in stacks.values():
+            if s.kind == "env" and s.spec.get("cuda"):
+                major, minor = (int(x) for x in str(s.spec["cuda"]).split("."))
+                self.assertLessEqual((major, minor), (13, 0), s.module)
+                self.assertGreaterEqual((major, minor), (12, 8), f"{s.module}: Blackwell needs CUDA 12.8 or newer")
+        self.assertTrue(stacks["cuda/13.0"].spec["runfile"].startswith("https://developer.download.nvidia.com/"))
+        self.assertRegex(stacks["cuda/13.0"].spec["md5"], r"^[0-9a-f]{32}$")
+
+    def test_env_modules(self):
+        stacks = {s.module: s for s in sw.stacks(VERSIONS) if s.module}
+        text = sw.module_text(stacks["chem/2026.11"], None)
+        self.assertIn("prepend-path PATH /cluster/software/chem/2026.11/bin", text)
+        self.assertIn("conflict chem", text)
+        self.assertIn("--system-site-packages", text)
+        cuda = sw.module_text(stacks["cuda/13.0"], None)
+        for line in ("setenv CUDA_HOME /cluster/software/cuda/13.0", "prepend-path PATH /cluster/software/cuda/13.0/bin",
+                     "prepend-path LD_LIBRARY_PATH /cluster/software/cuda/13.0/lib64"):
+            self.assertIn(line, cuda)
+
+    def test_env_checks(self):
+        bad = config(envs=[{"name": "ml", "version": "1", "python": "3.12"}])
+        with self.assertRaisesRegex(sw.SoftwareError, "missing description"):
+            sw.stacks(bad)
+        bad = config(envs=[{"name": "pytorch", "version": "1", "python": "3.12", "description": "x"}])
+        with self.assertRaisesRegex(sw.SoftwareError, "name is taken"):
+            sw.stacks(bad)
+        bad = config(envs=[{"name": "ml", "version": "1", "python": "3.12", "description": "x", "pip": [{"index": "u"}]}])
+        with self.assertRaisesRegex(sw.SoftwareError, "pip step without packages"):
+            sw.stacks(bad)
+        two = config(envs=[{"name": "ml", "version": v, "python": "3.12", "description": "x", "default": True}
+                           for v in ("1", "2")])
+        with self.assertRaisesRegex(sw.SoftwareError, "only one ml version"):
+            sw.stacks(two)
+        with self.assertRaisesRegex(sw.SoftwareError, "missing md5"):
+            sw.stacks(config(cuda=[{"version": "13.0", "runfile": "https://x"}]))
+
+    def test_the_readme_describes_each_env(self):
+        stacks = sw.stacks(VERSIONS)
+        text = sw.readme_text(stacks, {s.path for s in stacks})
+        self.assertIn("`module load chem/2026.11` (the default): Chemistry and materials", text)
+        self.assertIn("`module load cuda/13.0` (the default): NVIDIA's CUDA toolkit", text)
+
     def test_pytorch_needs_miniforge(self):
         v = copy.deepcopy(VERSIONS)
         del v["software"]["miniforge"]
