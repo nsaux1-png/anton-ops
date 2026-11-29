@@ -72,7 +72,8 @@ def with_rolling(versions, rolling):
         if base is None or not base.get("rolling"):
             raise SoftwareError(f"software-rolling.yml: {r['name']} {r['version']} comes from {r['from']}, "
                                 f"which isn't a rolling env in versions.yml")
-        entry = dict(copy.deepcopy(base), version=str(r["version"]), default=r["status"] == "default")
+        entry = dict(copy.deepcopy(base), version=str(r["version"]), default=r["status"] == "default",
+                     candidate=r["status"] == "candidate")
         if entry["default"]:
             for e in envs:
                 if e["name"] == r["name"]:
@@ -179,7 +180,7 @@ def readme_text(all_stacks, built):
     lines = ["# Shared software", "",
              "Built and kept by the cluster's admins. Free: none of it counts against your storage limit.",
              "Read-only: install your own packages in your home or project folder. See /cluster/docs/guide.md.", ""]
-    mods = [s for s in all_stacks if s.module and s.path in built]
+    mods = [s for s in all_stacks if s.module and s.path in built and not s.spec.get("candidate")]
     if mods:
         lines += ["## Modules (`module avail`, `module load <name>`)", ""]
         lines += [f"- `module load {s.module}`" + (" (the default)" if s.default and s.kind != "miniforge" else "")

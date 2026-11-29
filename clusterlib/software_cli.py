@@ -266,9 +266,16 @@ def publish(stacks, root=sw.ROOT):
     miniforge = next((s for s in stacks if s.kind == "miniforge"), None)
     changed = []
     for s in stacks:
+        candidate = bool(s.spec.get("candidate"))
+        # A candidate's module goes in a folder customers don't see (only the refresh's tests `module use` it),
+        # so nobody starts work on a version that may be removed tomorrow (the advisor's review 8).
+        where, other = ("modulefiles-candidates", "modulefiles") if candidate else ("modulefiles", "modulefiles-candidates")
+        if s.module and os.path.exists(f"{root}/{other}/{s.module}"):
+            os.remove(f"{root}/{other}/{s.module}")
+            changed.append(f"{s.module} moved")
         if s.module and s.path in built:
-            if write_text(f"{root}/modulefiles/{s.module}", sw.module_text(s, miniforge)):
-                changed.append(s.module)
+            if write_text(f"{root}/{where}/{s.module}", sw.module_text(s, miniforge)):
+                changed.append(s.module + (" (candidate)" if candidate else ""))
             if s.default and write_text(f"{root}/modulefiles/{s.name}/.version", sw.version_file_text(s.version)):
                 changed.append(f"{s.name} default")
     if write_text(f"{root}/README.md", sw.readme_text(stacks, built)):
@@ -342,7 +349,7 @@ def cmd_remove(args, stacks):
         say(f"{args.module} is the default: make another version the default first")
         return 2
     remove_partial(s)
-    for path in (f"{sw.ROOT}/modulefiles/{s.module}",):
+    for path in (f"{sw.ROOT}/modulefiles/{s.module}", f"{sw.ROOT}/modulefiles-candidates/{s.module}"):
         if os.path.exists(path):
             os.remove(path)
     say(f"removed {s.module}")
@@ -362,6 +369,10 @@ def cmd_check(args, stacks):
         mode = os.stat(s.path).st_mode
         if mode & 0o022:
             problems.append(f"{s.path}: writable by group or others")
+        version_file = f"{sw.ROOT}/modulefiles/{s.name}/.version"
+        if s.default and s.module and os.path.exists(version_file) and \
+                open(version_file).read() != sw.version_file_text(s.version):
+            problems.append(f"{s.name}: the default module isn't {s.version}, as the config says")
     for p in problems:
         say(p)
     say("all shared software built and published" if not problems else f"{len(problems)} problem(s)")

@@ -34,11 +34,17 @@ if ONLY:
     ENVS = {name: dict(ENVS[name], version=version)}
 
 
+CANDIDATES = "/cluster/software/modulefiles-candidates"
+
+
 def module(name):
-    """What to load: the version under test, or the default."""
+    """What to load: the version under test (a candidate's module is in a folder of its own, which only these
+    tests use), or the default."""
     if name not in ENVS and name != "cuda":
         raise unittest.SkipTest(f"testing only {ONLY}")
-    return f"{name}/{ENVS[name]['version']}" if name in ENVS else name
+    loaded = f"{name}/{ENVS[name]['version']}" if name in ENVS else name
+    candidate = os.path.join(CANDIDATES, loaded)
+    return candidate if ONLY and os.path.exists(candidate) else loaded      # module load takes a file's path too
 
 
 def as_user(command, timeout=600):
@@ -46,11 +52,10 @@ def as_user(command, timeout=600):
 
 
 def in_job(test, command, gpus=1, minutes=15, timeout=1500):
-    r = as_user(f"srun --immediate=300 --job-name=cluster-test --time={minutes} --gpus={gpus} "
-                f"bash -lc {shlex.quote('cd /tmp && ' + command)}", timeout=timeout)
-    if r.returncode != 0 and re.search(r"Unable to allocate resources|Immediate execution impossible", r.stderr):
-        test.skipTest(f"no free GPU within 5 minutes (customers' jobs): {r.stderr.strip()[-200:]}")
-    return r
+    # A busy-GPU refusal makes helpers.run skip the test, but only when GPU nodes really are busy; anything else
+    # (a credit or limit refusal) is a failure. The software refresh never promotes after such a skip.
+    return as_user(f"srun --immediate=300 --job-name=cluster-test --time={minutes} --gpus={gpus} "
+                   f"bash -lc {shlex.quote('cd /tmp && ' + command)}", timeout=timeout)
 
 
 def setUpModule():
@@ -64,8 +69,10 @@ class EveryModule(unittest.TestCase):
         avail = as_user("module -t avail 2>&1").stdout
         for name, e in ENVS.items():
             with self.subTest(module=name):
-                self.assertIn(f"{name}/{e['version']}", avail)
-                r = as_user(f"module load {name}/{e['version']} && command -v python && python -c 'import sys; print(sys.version)'")
+                candidate = module(name).startswith(CANDIDATES)
+                # A candidate isn't listed for customers (only these tests load it, by its file); the others are.
+                self.assertEqual(f"{name}/{e['version']}" in avail, not candidate, avail)
+                r = as_user(f"module load {module(name)} && command -v python && python -c 'import sys; print(sys.version)'")
                 self.assertIn(f"/cluster/software/{name}/{e['version']}/bin/python", r.stdout, r.stderr)
                 self.assertIn(e["python"], r.stdout)
         self.assertIn(f"cuda/{CUDA['version']}", avail)

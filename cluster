@@ -151,6 +151,16 @@ def run_tests(log, kinds, pattern=None, root=REPO, env=None):
     True if everything passed."""
     passed = True
     for kind in kinds:
+        if kind == "live":
+            # One live test run at a time (the weekly run, the refresh's candidate tests): two would fight over
+            # the test users' GPUs and fail or skip each other's tests (the advisor's review 8). Waits.
+            import fcntl
+            test_lock = open(os.path.join(LOG_DIR, "live-tests.lock"), "a+")
+            try:
+                fcntl.flock(test_lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError:
+                log.say("-- waiting for another live test run to finish")
+                fcntl.flock(test_lock, fcntl.LOCK_EX)
         folder = os.path.join(root, "tests", kind)
         cmd = ["/usr/bin/python3", "-m", "unittest", "discover", "-s", folder, "-t", folder, "-v"]
         if pattern:
@@ -158,6 +168,8 @@ def run_tests(log, kinds, pattern=None, root=REPO, env=None):
         log.say(f"-- {kind} tests:")
         code, _ = log.run(cmd, env=test_env(env), cwd=root)
         passed = passed and code == 0
+        if kind == "live":
+            test_lock.close()
     return passed
 
 
@@ -229,6 +241,14 @@ def snapshot(log, dirty):
         subprocess.run(["tar", "-x", "-C", root], input=tar, check=True)
     log.say(f"-- Running from a frozen copy of {'the working tree' if dirty else 'commit ' + git('rev-parse', '--short', 'HEAD').strip()}: {root}")
     return root
+
+
+def release_playbook_lock(log):
+    """Let other runs change the machines again (the refresh holds the lock only around its commits and deploys)."""
+    lock = getattr(log, "lock", None)
+    if lock:
+        lock.close()
+        log.lock = None
 
 
 def run_playbook(args, log, playbook_file):
@@ -326,18 +346,22 @@ ROLLING_HEADER = """# Written by ./cluster software refresh (SOP-144); don't edi
 KEEP_ROLLING = 3      # versions of each rolling env kept; older ones are listed for an admin to remove
 
 
-def _write_rolling(entries, message, log):
+def _write_and_deploy_rolling(entries, message, log):
+    """Commit software-rolling.yml and install it on anton (the shared_software role only), holding the apply
+    lock just for that. True if it's in place on anton."""
     import yaml
-    with open(ROLLING_FILE, "w") as f:
-        f.write(ROLLING_HEADER + yaml.safe_dump({"rolling": entries}, sort_keys=False))
-    commit(log, message, [ROLLING_FILE])
-    log.uncommitted = ""
-
-
-def _deploy_software_config(log):
-    """versions.yml and software-rolling.yml onto anton, for cluster-software (the shared_software role only)."""
-    deploy = argparse.Namespace(dry_run=False, yes=True, limit=None, tags="shared_software", allow_dirty=False)
-    return run_playbook(deploy, log, "site.yml") == EXIT_OK
+    lock_playbook_runs(log)
+    try:
+        if git("status", "--porcelain"):
+            raise Refused("The repo has uncommitted changes. Commit them first.")
+        with open(ROLLING_FILE, "w") as f:
+            f.write(ROLLING_HEADER + yaml.safe_dump({"rolling": entries}, sort_keys=False))
+        commit(log, message, [ROLLING_FILE])
+        log.uncommitted = ""
+        deploy = argparse.Namespace(dry_run=False, yes=True, limit=None, tags="shared_software", allow_dirty=False)
+        return run_playbook(deploy, log, "site.yml") == EXIT_OK
+    finally:
+        release_playbook_lock(log)
 
 
 def _newest_conda_version(package):
@@ -369,7 +393,6 @@ def software_refresh(args, log):
     person to decide. Everything is committed, so the repo always says what's installed."""
     import yaml
     from clusterlib import software as sw_lib, mail
-    lock_playbook_runs(log)
     if log.uncommitted:
         raise Refused("The repo has uncommitted changes. Commit them first.")
     month = datetime.date.today().strftime("%Y.%m")
@@ -393,8 +416,8 @@ def software_refresh(args, log):
                            "tested": None})
     if candidates:
         entries += candidates
-        _write_rolling(entries, "Software refresh: candidates " + ", ".join(f"{c['name']}/{month}" for c in candidates), log)
-        if not _deploy_software_config(log):
+        if not _write_and_deploy_rolling(entries, "Software refresh: candidates " +
+                                         ", ".join(f"{c['name']}/{month}" for c in candidates), log):
             raise Refused("couldn't install the new software-rolling.yml on anton; see above")
     # Earlier candidates still waiting for a full test run (GPUs were busy) are tested again.
     candidates += [e for e in entries if e["status"] == "candidate" and e not in candidates]
@@ -427,10 +450,14 @@ def software_refresh(args, log):
                 log.run(["sudo", "/usr/local/sbin/cluster-software", "remove", module])
                 report.append(f"{module}: {'tests FAILED' if is_built else 'build FAILED'}; removed, the default "
                               f"is unchanged (log: {log.path})")
-        _write_rolling(entries, "Software refresh: " + "; ".join(
+        deployed = _write_and_deploy_rolling(entries, "Software refresh: " + "; ".join(
             f"{c['name']}/{c['version']} {c['status']}" for c in candidates), log)
-        _deploy_software_config(log)
-        log.run(["sudo", "/usr/local/sbin/cluster-software", "build"])      # publishes the new defaults
+        code, _ = log.run(["sudo", "/usr/local/sbin/cluster-software", "build"])     # publishes the new defaults
+        checked, _ = log.run(["sudo", "/usr/local/sbin/cluster-software", "check"])
+        if not deployed or code != 0 or checked != 0:
+            report.append("FAILED to put the new defaults in place on anton (the repo says one thing, the modules "
+                          "another): see the log, fix, then ./cluster apply --tags shared_software and "
+                          "./cluster software build")
     # Older versions beyond KEEP_ROLLING, for an admin to remove when no job needs them.
     for env in (versions["software"].get("envs") or []):
         if env.get("rolling"):
@@ -447,11 +474,21 @@ def software_refresh(args, log):
                               f"a new versions.yml entry if it suits these GPUs and the driver (SOP-144)")
     for line in report:
         log.say(line)
-    if args.mail:
+    state_file = os.path.expanduser("~/.local/state/cluster/software-refresh.json")
+    try:
+        with open(state_file) as f:
+            last = json.load(f)
+    except (OSError, ValueError):
+        last = []
+    news = [line for line in report if "already built or tried" not in line]
+    if args.mail and news and news != last:            # nightly, but mail only when there's something new
         failed = any("FAILED" in line for line in report)
-        sent, why = mail.send(f"software refresh {month}" + (": something FAILED" if failed else ""),
-                              "\n".join(report) or "nothing to do")
+        sent, why = mail.send(f"software refresh {month}" + (": something FAILED" if failed else ""), "\n".join(news))
         log.say("Mailed." if sent else f"Not mailed: {why}")
+        if sent:
+            os.makedirs(os.path.dirname(state_file), exist_ok=True)
+            with open(state_file, "w") as f:
+                json.dump(news, f)
     return EXIT_FAILED if any("FAILED" in line for line in report) else EXIT_OK
 
 

@@ -12,7 +12,7 @@ NODE_SERVICES = ["sshd", "chronyd", "cluster-egress", "munge", "slurmd"]
 LOGIN_SERVICES = ["cluster-login-egress"]
 GPU_NODE_SERVICES = ["nvidia-persistenced"]
 TIMERS = {"cluster-billing-hourly": 2, "cluster-backup-binlogs": 2, "cluster-backup-nightly": 26,
-          "cluster-tests-weekly": 24 * 8}       # how many hours since its last run before it's a problem
+          "cluster-tests-weekly": 24 * 8, "cluster-software-refresh": 26}       # how many hours since its last run before it's a problem
 DISK_LIMIT_PERCENT = 85
 BACKUP_MAX_HOURS = 26
 

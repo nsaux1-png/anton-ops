@@ -119,6 +119,7 @@ In Python, handle the signal with `signal.signal(signal.SIGUSR1, handler)` and s
 ## 6. Software
 **Shared software, ready to use and free** (it doesn't count against your storage):
 - `module avail` lists it.
+- **Shared environments are updated each month** (a new version, tested on the GPUs first, becomes the default; the old one stays). So in job scripts, **load a version, not just the name**: `module load ml/2026.11`, not `module load ml`, so a job queued before an update runs with what you tested.
 - `module load pytorch`: PyTorch 2.14.1 for CUDA 13.0, with torchvision, on Python 3.12.
 - `module load miniforge`: `conda` and `mamba`. Your environments and conda's downloads go in `~/.conda` and count against your storage.
 - `/cluster/software/containers/`: container images, for example NVIDIA's PyTorch image (`ls` to see them).
