@@ -3,8 +3,9 @@
 # --mail-user says, so nobody can use the cluster to send mail to others. Managed by Ansible (role mail).
 # Slurm runs it as the slurm user, with: -s "<subject>" <recipient>, and SLURM_JOB_USER etc. in the environment.
 set -u
+export PATH=/usr/sbin:/usr/bin:/sbin:/bin      # slurmctld runs this with little environment
 MAP=/etc/cluster/mail-users
-CONF=/etc/cluster/mail.conf
+CONF=${CLUSTER_MAIL_CONF:-/etc/cluster/mail.conf}   # another file only for the live tests (slurmctld never sets it)
 PER_HOUR=20        # job emails per user per hour; more are dropped, with one note saying so
 COUNTS=/run/cluster-slurm-mail
 # While mail is off (no app password yet), nothing: otherwise days of job emails would queue up and go out at once.

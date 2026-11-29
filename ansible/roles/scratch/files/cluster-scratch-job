@@ -13,15 +13,25 @@
 # It never stops a job: if something goes wrong it says so in the journal (tag cluster-scratch) and exits 0,
 # and the user quota still holds. ./cluster test --live -k test_scratch checks it works.
 set -u
+# Slurm runs this with almost no environment (no PATH): without this line nothing below is found, and the job's
+# limit was silently never set (found by the live tests, 2026-11-28).
+export PATH=/usr/sbin:/usr/bin:/sbin:/bin
 TAG=cluster-scratch
 CONF=/etc/cluster/scratch.conf
 STATE=/run/cluster-scratch
 BASE=/scratch/slurm
 NO_GPU_GIB=10
 
-say() { logger -t "$TAG" -- "$*"; }
+say() {
+    logger -t "$TAG" -- "$*"
+    mkdir -p "$STATE" && echo "$(date '+%F %T') $*" >> "$STATE/hook.log"   # on the node too, in case
+}
 
+# The job's ID: Slurm's variables, else the namespace path it gives (SLURM_NS=$BASE/<job>/.ns).
 JOB=${SLURM_JOB_ID:-${SLURM_JOBID:-}}
+if [ -z "$JOB" ] && [[ "${SLURM_NS:-}" =~ ^$BASE/([0-9]+)/ ]]; then
+    JOB=${BASH_REMATCH[1]}
+fi
 if ! [[ "$JOB" =~ ^[0-9]+$ ]]; then
     say "no job ID in the environment ($(env | grep -o '^SLURM[A-Z_]*' | tr '\n' ' ')); nothing done"
     exit 0

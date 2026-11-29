@@ -4,6 +4,7 @@ we have for the job's user, whatever --mail-user says. Whether mail is on depend
 """
 
 import os
+import re
 import shlex
 import unittest
 import uuid
@@ -56,7 +57,33 @@ class Postfix(unittest.TestCase):
         self.assertIn(f"MAIL_TO={var(HEAD, 'mail_to')}", conf)
 
 
+def mail_log_since(since):
+    return run(HEAD, f"sudo journalctl --since '{since}' -t postfix/qmgr -t postfix/cleanup -t postfix/smtp "
+                     f"-t postfix/local -t postfix/pickup -t postfix/bounce --no-pager -o cat").stdout
+
+
 class JobEmails(unittest.TestCase):
+    """The routing is tested with mail switched on for this test only (a settings file of its own, passed as
+    CLUSTER_MAIL_CONF, which slurmctld never sets): with mail off the script rightly does nothing at all. The
+    test messages it makes are removed from the queue afterwards."""
+
+    def setUp(self):
+        self.since = run(HEAD, "date '+%Y-%m-%d %H:%M:%S'").stdout.strip()
+        self.conf = f"/tmp/cluster-test-mail-{uuid.uuid4().hex[:8]}.conf"
+        run(HEAD, f"printf 'MAIL_ON=yes\\nMAIL_TO=nobody@localhost\\n' > {self.conf} && chmod 644 {self.conf}")
+        self.addCleanup(self.cleanup)
+
+    def cleanup(self):
+        run(HEAD, f"rm -f {self.conf}")
+        # This test's messages and their bounces, by queue ID from the log; nothing else in the queue is touched.
+        ids = set(re.findall(r"^([0-9A-F]{8,}):", mail_log_since(self.since), re.M))
+        for qid in ids:
+            run(HEAD, f"sudo postsuper -d {qid} 2>/dev/null")
+
+    def mailprog(self, user, args, extra=""):
+        return run(HEAD, f"sudo -u slurm env CLUSTER_MAIL_CONF={self.conf} SLURM_JOB_USER={user} SLURM_JOB_ID=1 {extra} "
+                         f"/usr/local/sbin/cluster-slurm-mail {args}")
+
     def test_slurm_uses_our_mailprog(self):
         out = run(HEAD, "scontrol show config").stdout
         self.assertRegex(out, r"MailProg\s*=\s*/usr/local/sbin/cluster-slurm-mail")
@@ -66,31 +93,29 @@ class JobEmails(unittest.TestCase):
         self.assertNotEqual(run(HEAD, "sudo -u zz01 cat /etc/cluster/mail-users").returncode, 0)
 
     def test_a_job_email_goes_to_the_users_own_address_not_the_one_asked_for(self):
-        tag = uuid.uuid4().hex[:10]
-        since = run(HEAD, "date '+%Y-%m-%d %H:%M:%S'").stdout.strip()
-        r = run(HEAD, f"sudo -u slurm env SLURM_JOB_USER=zz01 SLURM_JOB_ID={tag} "
-                      f"/usr/local/sbin/cluster-slurm-mail -s {shlex.quote('Slurm Job_id=' + tag)} attacker@example.com")
+        r = self.mailprog("zz01", "-s 'Slurm Job_id=1 Ended' attacker@example.com")
         self.assertEqual(r.returncode, 0, r.stderr)
-        log = lambda: run(HEAD, f"sudo journalctl --since '{since}' -t postfix/qmgr -t postfix/cleanup -t postfix/smtp "
-                                f"-t postfix/local -t postfix/pickup --no-pager -o cat").stdout
-        self.assertTrue(wait_until(lambda: f"<{EMAIL['zz01']}>" in log(), seconds=60), log()[-800:])
-        self.assertNotIn("attacker@example.com", log())
+        self.assertTrue(wait_until(lambda: f"<{EMAIL['zz01']}>" in mail_log_since(self.since), seconds=60),
+                        mail_log_since(self.since)[-800:])
+        self.assertNotIn("attacker@example.com", mail_log_since(self.since))
 
     def test_a_newline_in_a_job_name_adds_no_header(self):
-        since = run(HEAD, "date '+%Y-%m-%d %H:%M:%S'").stdout.strip()
-        run(HEAD, "sudo -u slurm env SLURM_JOB_USER=zz01 SLURM_JOB_ID=1 "
-                  "SLURM_JOB_NAME=$'x\\nBcc: attacker@example.com' /usr/local/sbin/cluster-slurm-mail "
-                  "-s $'Slurm Job_id=1\\nBcc: attacker2@example.com' y@example.com")
-        log = lambda: run(HEAD, f"sudo journalctl --since '{since}' -t postfix/qmgr -t postfix/local -t postfix/smtp "
-                                f"--no-pager -o cat").stdout
-        self.assertTrue(wait_until(lambda: f"<{EMAIL['zz01']}>" in log(), seconds=60), log()[-800:])
-        self.assertNotIn("attacker", log())
+        self.mailprog("zz01", "-s $'Slurm Job_id=1\\nBcc: attacker2@example.com' y@example.com",
+                      extra="SLURM_JOB_NAME=$'x\\nBcc: attacker@example.com'")
+        self.assertTrue(wait_until(lambda: f"<{EMAIL['zz01']}>" in mail_log_since(self.since), seconds=60),
+                        mail_log_since(self.since)[-800:])
+        self.assertNotIn("attacker", mail_log_since(self.since))
 
     def test_a_user_with_no_address_gets_nothing(self):
-        since = run(HEAD, "date '+%Y-%m-%d %H:%M:%S'").stdout.strip()
-        run(HEAD, "sudo -u slurm env SLURM_JOB_USER=nobody-here /usr/local/sbin/cluster-slurm-mail -s test x@example.com")
+        self.mailprog("nobody-here", "-s test x@example.com")
         self.assertIn("no address for job user 'nobody-here'",
-                      run(HEAD, f"sudo journalctl --since '{since}' -t cluster-slurm-mail --no-pager -o cat").stdout)
+                      run(HEAD, f"sudo journalctl --since '{self.since}' -t cluster-slurm-mail --no-pager -o cat").stdout)
+
+    def test_while_mail_is_off_nothing_is_sent_or_queued(self):
+        run(HEAD, f"printf 'MAIL_ON=no\\n' > {self.conf}")
+        r = self.mailprog("zz01", "-s test y@example.com")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertNotIn(EMAIL["zz01"], mail_log_since(self.since))
 
 
 class Alerts(unittest.TestCase):

@@ -40,10 +40,12 @@
 # No SMTP listener at all: mail is handed over by the sendmail command (pickup), where authorized_submit_users
 # applies. A listener on 127.0.0.1:25 would let any local user relay through our account by talking SMTP.
 - name: No SMTP listener (sendmail only)
-  ansible.builtin.lineinfile:
+  ansible.builtin.replace:
     path: /etc/postfix/master.cf
-    regexp: '^#?smtp\s+inet\s'
-    line: "#smtp      inet  n       -       n       -       -       smtpd   (off: SOP-172, sendmail only)"
+    # Only the active line: the stock file also has a commented "#smtp inet ... postscreen" line below it, and
+    # lineinfile, which changes only the last match, changed that one and left the listener on (2026-11-28).
+    regexp: '^(smtp\s+inet\s.*)$'
+    replace: '#\1   (off: SOP-172, sendmail only)'
   when: not (ansible_check_mode and mail_packages is changed)
   notify: Restart postfix
 

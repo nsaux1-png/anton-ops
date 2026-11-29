@@ -142,8 +142,20 @@ def build_env(stack, miniforge, tmp):
     os.makedirs(os.path.dirname(stack.path), mode=0o755, exist_ok=True)
     os.mkdir(stack.path, 0o755)
     builder_owns(stack.path)
-    run([conda, "create", "-y", "-p", stack.path, "--override-channels", "-c", "conda-forge"] + wanted, env=env,
-        as_builder=True)
+    create = [conda, "create", "-y", "-p", stack.path, "--override-channels", "-c", "conda-forge"] + wanted
+    for attempt in (1, 2, 3):          # the office link drops connections under load (jax, gromacs: 2026-11-28)
+        try:
+            run(create, env=env, as_builder=True)
+            break
+        except subprocess.CalledProcessError:
+            if attempt == 3:
+                raise
+            say(f"{stack.module}: conda create failed (try {attempt} of 3); again in a minute")
+            shutil.rmtree(stack.path, ignore_errors=True)
+            os.mkdir(stack.path, 0o755)
+            builder_owns(stack.path)
+            import time
+            time.sleep(60)
     pip = os.path.join(stack.path, "bin", "pip")
     pins = {}          # name -> version pinned by an earlier step: later steps may not change them
     constraints = os.path.join(tmp, "constraints.txt")

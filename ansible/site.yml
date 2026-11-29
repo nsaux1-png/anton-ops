@@ -79,7 +79,8 @@
     - role: scratch
       tags: accounts
     - slurm_common
-    - slurm_node
+    - role: slurm_node
+      tags: slurm_node
 
 - name: GPU nodes
   hosts: gpu_nodes

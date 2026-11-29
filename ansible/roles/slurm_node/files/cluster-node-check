@@ -13,6 +13,7 @@
 #   echo ACCEPT_GPUS=9 | sudo tee /etc/cluster/node-check.ack   (also: run on with 9 GPUs for now)
 # --check: say what it finds, change nothing (the live tests use it).
 set -u
+export PATH=/usr/sbin:/usr/bin:/sbin:/bin      # slurmd runs this with almost no environment
 CONF=/etc/cluster/node-check.conf
 ACK=/etc/cluster/node-check.ack
 STREAK=/run/cluster-node-check.bad
