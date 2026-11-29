@@ -163,11 +163,19 @@ def run_tests(log, kinds, pattern=None, root=REPO):
 def cmd_test(args, log):
     """Code tests (our own code) and live tests (the real cluster)."""
     kinds = [k for k in ("code", "live") if getattr(args, k)] or ["code", "live"]
-    if run_tests(log, kinds, args.k):
-        log.say("All tests passed.")
-        return EXIT_OK
-    log.say("Some tests FAILED; see above.")
-    return EXIT_FAILED
+    passed = run_tests(log, kinds, args.k)
+    log.say("All tests passed." if passed else "Some tests FAILED; see above.")
+    if args.mail:
+        from clusterlib import mail
+        log.file.flush()
+        with open(log.path) as f:
+            text = f.read()
+        summary = [line for line in text.splitlines() if line.startswith(("FAIL:", "ERROR:", "Ran ", "OK", "FAILED"))
+                   or "skipped" in line]
+        sent, why = mail.send(("weekly tests passed" if passed else "weekly tests FAILED") + f" ({log.when[:10]})",
+                              "\n".join(summary) + f"\n\nThe whole log: {log.path}\n")
+        log.say("Results mailed." if sent else f"Results not mailed: {why}")
+    return EXIT_OK if passed else EXIT_FAILED
 
 
 def cmd_apply(args, log):
@@ -372,12 +380,66 @@ def cmd_health(args, log):
             kernel_log = helpers.run(node, "journalctl -k -b -q --no-pager").stdout
             add(node, "GPU and PCIe errors", health.gpu_errors_ok(kernel_log))
 
+    from clusterlib import mail
+    m = mail.settings()
+    if not m:
+        add(head, "mail", (False, "not set up (role mail, SOP-172)"))
+    elif m.get("MAIL_ON") != "yes":
+        add(head, "mail", (False, "off: no app password in /etc/cluster/secrets/smtp-password yet (SOP-172)"))
+    else:
+        queue = helpers.run(head, "mailq | tail -1").stdout.strip()
+        add(head, "mail", ("empty" in queue or "Requests" not in queue or queue.endswith(" 0 Requests."),
+                           f"to {m.get('MAIL_TO')}; queue: {queue or 'empty'}"))
+
     lines, ok = health.summary(results)
+    if getattr(args, "alert", False):
+        return health_alert(results, lines)
     if args.json:
         print(json.dumps([{"area": a, "check": c, "ok": o, "detail": d} for a, c, o, d in results], indent=2))
     for line in lines:
         log.say(line) if not args.json else log.write(line)
     return EXIT_OK if ok else EXIT_FAILED
+
+
+class QuietLog:
+    """For runs on a timer that should leave no run log every time (health --alert): nothing is printed."""
+    operator = "timer"
+
+    def say(self, text):
+        pass
+
+    def write(self, text):
+        pass
+
+
+def health_alert(results, lines):
+    """Email the alert address when the set of failing checks changes (new problems, or problems cleared);
+    nothing when it's the same as last time (a changing detail, like a queue count, isn't a change). The last
+    state is kept in ~/.local/state/cluster/health-alert.json."""
+    from clusterlib import mail
+    state_file = os.path.expanduser("~/.local/state/cluster/health-alert.json")
+    failing = {f"{area}: {check}": detail for area, check, ok, detail in results if not ok}
+    try:
+        with open(state_file) as f:
+            previous = json.load(f)
+    except (OSError, ValueError):
+        previous = {}
+    new, cleared = mail.changed_problems(previous, failing)
+    if new or cleared:
+        subject = (f"{len(failing)} problem(s): " + "; ".join(new))[:150] if failing else "all checks OK again"
+        body = ""
+        if new:
+            body += "New:\n" + "".join(f"  {k}: {failing[k]}\n" for k in new) + "\n"
+        if cleared:
+            body += "Cleared:\n" + "".join(f"  {k}\n" for k in cleared) + "\n"
+        sent, why = mail.send(subject, body + "\n".join(lines))
+        subprocess.run(["logger", "-t", "cluster-health", f"alert: {subject} (sent: {sent}{'' if sent else ', ' + why})"])
+        if not sent:
+            return EXIT_FAILED          # the state isn't saved: the next run tries again
+    os.makedirs(os.path.dirname(state_file), exist_ok=True)
+    with open(state_file, "w") as f:
+        json.dump(failing, f)
+    return EXIT_OK if not failing else EXIT_FAILED
 
 
 def cmd_backup(args, log):
@@ -794,6 +856,7 @@ def build_parser():
     p.add_argument("--code", action="store_true", help="only the code tests")
     p.add_argument("--live", action="store_true", help="only the live tests")
     p.add_argument("-k", metavar="PATTERN", help="only tests whose name contains PATTERN")
+    p.add_argument("--mail", action="store_true", help="email a summary to the alert address (the weekly run)")
     p.set_defaults(func=cmd_test)
 
     p = sub.add_parser("credits", help="credits and billing: topup, grant, adjust, refund, balance, statement, hourly",
@@ -824,6 +887,8 @@ def build_parser():
 
     p = sub.add_parser("health", help="one screen of everything that should be true; exit code 1 if anything isn't")
     p.add_argument("--json", action="store_true")
+    p.add_argument("--alert", action="store_true",
+                   help="email the alert address when the failing checks change (for the 15-minute timer); no run log")
     p.set_defaults(func=cmd_health)
 
     p = sub.add_parser("backup", help="backups: run (now), verify (restore into scratch databases and check), list")
@@ -937,6 +1002,8 @@ def main(argv):
         print("Run ./cluster from your own admin account, not as root; it uses sudo where it needs to.",
               file=sys.stderr)
         return EXIT_REFUSED
+    if getattr(args, "alert", False):     # health --alert: on a timer, no run log each time
+        return args.func(args, QuietLog())
     try:
         log = RunLog(argv)
     except OSError as e:

@@ -18,6 +18,9 @@ all:
     public_ssh_port: 52200          # (found 2026-11-27, set up before this repo)
     # login_name: login.example.com # the login address's DNS name, once there is one; customers are told it
     support_email: nicolas@copperandstone.ai   # where customers ask for help (2026-11-27: there's no support@)
+    mail_relay: smtp.gmail.com:587  # alerts, test results and job emails go out through Google Workspace (SOP-172)
+    mail_from: nicolas@copperandstone.ai   # the account they're sent as (2026-11-28: "we'll have to use nicolas for now")
+    mail_to: nicolas@copperandstone.ai     # who gets alerts and the weekly test results
   children:
     head:
       hosts:

@@ -1,0 +1,21 @@
+#!/bin/bash
+# Slurm's MailProg (SOP-172): job emails go only to the address we have for the job's user, whatever
+# --mail-user says, so nobody can use the cluster to send mail to others. Managed by Ansible (role mail).
+# Slurm runs it as the slurm user, with: -s "<subject>" <recipient>, and SLURM_JOB_USER etc. in the environment.
+set -u
+MAP=/etc/cluster/mail-users
+subject="Slurm job"
+while getopts "s:" opt; do
+    case $opt in s) subject=$OPTARG ;; *) ;; esac
+done
+user=${SLURM_JOB_USER:-}
+to=$(awk -v u="$user" '$1 == u {print $2; exit}' "$MAP" 2>/dev/null)
+if [ -z "$user" ] || [ -z "$to" ]; then
+    logger -t cluster-slurm-mail "no address for job user '${user}' (${subject}); not sent"
+    exit 0
+fi
+{
+    printf 'To: %s\nSubject: [cluster] %s\n\n' "$to" "$subject"
+    printf 'Job %s (%s), user %s: %s\n' "${SLURM_JOB_ID:-?}" "${SLURM_JOB_NAME:-}" "$user" "${SLURM_JOB_STATE:-${SLURM_JOB_MAIL_TYPE:-}}"
+    printf '\nsqueue --me and sacct -j %s on the login node show more.\n' "${SLURM_JOB_ID:-}"
+} | /usr/sbin/sendmail -t

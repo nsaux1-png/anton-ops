@@ -303,6 +303,7 @@ def accounts(config, uids):
                 raise ConfigError(f"user {username} has no UID in uids.yml yet")
             users.append({
                 "name": username,
+                "email": u.get("email"),        # for Slurm's job emails only (role mail, root and slurm only)
                 "customer": code,
                 "uid": uids["users"][username],
                 "gid": uids["groups"][code],

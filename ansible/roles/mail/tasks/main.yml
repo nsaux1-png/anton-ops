@@ -1,0 +1,95 @@
+# Mail from the head node (SOP-172, plan D34): alerts, the weekly test results and Slurm's job emails, sent
+# through Google Workspace (mail_relay) as mail_from with an app password, kept in
+# /etc/cluster/secrets/smtp-password (put there by an admin, never in the repo). Until that file exists,
+# mail is set up but not sent, and ./cluster health says so.
+# Only root, slurm and the head admin may send: customers can't use the cluster to send mail.
+- name: Mail packages (postfix, SASL for the relay login, s-nail)
+  ansible.builtin.dnf:
+    name: [postfix, cyrus-sasl-plain, s-nail]
+    state: present
+  register: mail_packages
+
+- name: Is the app password there?
+  ansible.builtin.stat:
+    path: /etc/cluster/secrets/smtp-password
+  register: smtp_password_file
+
+- name: Postfix settings (send only, through the relay, encrypted, only for root, slurm and the head admin)
+  ansible.builtin.lineinfile:
+    path: /etc/postfix/main.cf
+    regexp: "^{{ item.key }}\\s*="
+    line: "{{ item.key }} = {{ item.value }}"
+  loop: "{{ settings | dict2items }}"
+  vars:
+    settings:
+      inet_interfaces: loopback-only
+      inet_protocols: ipv4
+      relayhost: "[{{ mail_relay.split(':')[0] }}]:{{ mail_relay.split(':')[1] }}"
+      smtp_sasl_auth_enable: "yes"
+      smtp_sasl_password_maps: hash:/etc/postfix/sasl_passwd
+      smtp_sasl_security_options: noanonymous
+      smtp_tls_security_level: encrypt
+      smtp_tls_CAfile: /etc/pki/tls/certs/ca-bundle.crt
+      authorized_submit_users: "root, slurm, {{ head_admin }}"
+      sender_canonical_maps: "static:{{ mail_from }}"
+  loop_control:
+    label: "{{ item.key }}"
+  when: not (ansible_check_mode and mail_packages is changed)
+  notify: Reload postfix
+
+- name: The app password
+  ansible.builtin.slurp:
+    src: /etc/cluster/secrets/smtp-password
+  register: smtp_password
+  when: smtp_password_file.stat.exists
+  no_log: true
+
+- name: The relay login (root only)
+  ansible.builtin.copy:
+    dest: /etc/postfix/sasl_passwd
+    content: "[{{ mail_relay.split(':')[0] }}]:{{ mail_relay.split(':')[1] }} {{ mail_from }}:{{ smtp_password.content | b64decode | trim | replace(' ', '') }}\n"
+    owner: root
+    group: root
+    mode: "0600"
+  when: smtp_password_file.stat.exists and not (ansible_check_mode and mail_packages is changed)
+  no_log: true
+  notify: Rebuild the relay password map
+
+- name: Run postfix now and at boot
+  ansible.builtin.systemd:
+    name: postfix
+    enabled: true
+    state: started
+  when: not (ansible_check_mode and mail_packages is changed)
+
+- name: Where alerts go, and whether mail is on (read by ./cluster health and test)
+  ansible.builtin.copy:
+    dest: /etc/cluster/mail.conf
+    content: |
+      # Managed by Ansible (ansible/roles/mail), SOP-172.
+      MAIL_TO={{ mail_to }}
+      MAIL_FROM={{ mail_from }}
+      MAIL_ON={{ 'yes' if smtp_password_file.stat.exists else 'no' }}
+    owner: root
+    group: root
+    mode: "0644"
+
+# Slurm's job emails go only to each user's own address (cluster-slurm-mail). Only the slurm user can read it.
+- name: Each active user's address, for Slurm's job emails
+  ansible.builtin.copy:
+    dest: /etc/cluster/mail-users
+    content: "{{ accounts.users | selectattr('status', 'equalto', 'active') | map(attribute='name')
+                 | zip(accounts.users | selectattr('status', 'equalto', 'active') | map(attribute='email'))
+                 | map('join', ' ') | join('\n') }}\n"
+    owner: root
+    group: slurm
+    mode: "0640"
+  when: not (ansible_check_mode and slurm_packages is defined and slurm_packages is skipped)
+
+- name: Slurm's MailProg
+  ansible.builtin.copy:
+    src: cluster-slurm-mail
+    dest: /usr/local/sbin/cluster-slurm-mail
+    owner: root
+    group: root
+    mode: "0755"

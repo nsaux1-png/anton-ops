@@ -34,6 +34,8 @@ SelectType=select/cons_tres
 SelectTypeParameters=CR_Core_Memory
 GresTypes=gpu
 JobSubmitPlugins=lua
+# Job emails go only to each user's own address (ansible/roles/mail, SOP-172).
+MailProg=/usr/local/sbin/cluster-slurm-mail
 EnforcePartLimits=ALL
 DisableRootJobs=YES
 KillWait=60

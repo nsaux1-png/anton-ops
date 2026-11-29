@@ -1,0 +1,8 @@
+- name: Rebuild the relay password map
+  ansible.builtin.command: postmap /etc/postfix/sasl_passwd
+  notify: Reload postfix
+
+- name: Reload postfix
+  ansible.builtin.systemd:
+    name: postfix
+    state: reloaded

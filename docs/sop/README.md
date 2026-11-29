@@ -36,6 +36,7 @@ Every build step and routine task on the cluster is an SOP: a page here, plus a 
 | [SOP-161](SOP-161-billing.md) | Billing and credits: how it works | proved on anton 2026-10-20 |
 | [SOP-162](SOP-162-what-customers-see.md) | What customers see about their own billing | proved 2026-10-20 |
 | [SOP-171](SOP-171-health.md) | Cluster health at a glance (`./cluster health`) | first version 2026-10-20 |
+| [SOP-172](SOP-172-mail.md) | Mail: alerts, weekly test results, job emails | built 2026-11-28; off until the app password is in place |
 | [SOP-181](SOP-181-backups.md) | Backups | proved 2026-10-20 (off-site still to come) |
 | [SOP-191](SOP-191-weekly-tests.md) | The weekly test run | timer installed 2026-10-20 |
 | [SOP-155](SOP-155-slurm-nodes.md) | Slurm on GPU nodes | proved 2026-10-22 |

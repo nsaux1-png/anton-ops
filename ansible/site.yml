@@ -43,6 +43,8 @@
     - role: fail2ban
       tags: fail2ban
     - time
+    - role: mail
+      tags: [mail, accounts]
     - admin_proxy
     - storage
     - role: customer_storage
