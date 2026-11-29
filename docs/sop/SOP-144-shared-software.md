@@ -20,6 +20,37 @@ Each stack is a conda environment (a Python of its own), not a venv. A venv made
 - `clusterlib/software_cli.py`: the root tool `cluster-software`, installed by the `shared_software` role on the storage server.
 - `./cluster software list | build [name] | check`
 
+## Round 2 (planned 2026-11-28)
+Asked for 2026-11-28: "typical HPC software", so people use less of their storage. Thought through with the advisor's independent list (Fable), against what's on conda-forge and PyPI that day.
+
+**What eats a customer's storage:** a PyTorch environment is 6-8 GB, most of it NVIDIA's libraries. Model weights (5-50 GB each) and pip, conda and Hugging Face caches are the rest. Shared stacks save 10-20 GB per user and the hour it takes to install them.
+
+**The rules for choosing:**
+- It must run on these GPUs: Blackwell (`sm_120`) needs code built with CUDA 12.8 or newer, and the driver (R580, 580.105.08) runs CUDA up to 13.0. Anything built for CUDA 13.1+ waits for a newer driver.
+- **One CUDA major per environment.** Mixing CUDA 12 and 13 libraries in one Python loads two sets and wastes gigabytes.
+- **conda-forge and PyPI only.** Anaconda's `defaults` channel needs a paid licence for commercial use.
+- Worth the upkeep for one node and one admin: prebuilt packages, no Spack or EasyBuild. Each stack has a live test that really uses a GPU.
+- No licensed codes (VASP, Gaussian, ORCA, AMBER, MATLAB): customers bring their own.
+
+**Round 2:**
+
+| Module | How | What's in it | Why |
+|---|---|---|---|
+| `cuda/13.0` | NVIDIA's runfile, toolkit only, plus cuDNN | `nvcc`, the CUDA libraries and headers, cuDNN | For building GPU code: CUDA extensions, custom kernels, packages without wheels. PyTorch and the others bring their own runtime. |
+| `ml/<date>` | conda env, PyTorch's own wheels and PyPI | PyTorch 2.14.1 (CUDA 13.0), torchvision, transformers, datasets, accelerate, peft, safetensors, tokenizers, sentencepiece, huggingface_hub, bitsandbytes, Lightning, einops, TensorBoard, JupyterLab, numpy, scipy, pandas, scikit-learn, matplotlib, OpenCV (headless) | What most ML customers install first. `pytorch` stays as it is, the small one. |
+| `jax/<version>` | conda env, PyPI | JAX 0.12 with its CUDA 13 plugin | Research ML, and ML for chemistry and physics |
+| `chem/<date>` | conda env, conda-forge (CUDA 13.0 builds) plus gpu4pyscf from PyPI | PySCF, gpu4pyscf, geomeTRIC, DFT-D3/D4, xtb, tblite, CREST, ASE, RDKit, Open Babel, OpenMM, PDBFixer, OpenFF toolkit, MDAnalysis, mdtraj, pymatgen, phonopy, spglib, Psi4 | Computational chemistry and materials (the owner's own field). GPU: gpu4pyscf, OpenMM. |
+| `gromacs/2026.3` | conda env, conda-forge's GPU build (it brings CUDA 12.9) | GROMACS, single node, thread-MPI | The most-used MD code, and fast on consumer GPUs (mixed precision) |
+| `llama.cpp/<build>` | conda env, conda-forge's CUDA 13.0 build | `llama-cli`, `llama-server` | Running GGUF models fits 16 GB cards |
+| every machine | dnf | `ninja-build`, GCC 14 (`gcc-toolset-14`), `pigz`, `nvtop`, `rclone`, `aria2` | Builds, compression, transfers. The rest (cmake, git-lfs, tmux, htop…) is there already (SOP-143). |
+
+**Left for later, when a customer asks:** CUDA 12.9 (for source builds that need CUDA 12), vLLM (it pins its own PyTorch), machine-learned potentials (MACE and similar pin their own PyTorch, and some weights are academic-only), TensorFlow and RAPIDS images, LAMMPS for GPUs, CP2K and Quantum ESPRESSO (double precision, which these cards are slow at), shared model weights (each model's licence first), R and Julia.
+
+**Risks, and what the tests check:**
+- `sm_120`: a package with its own GPU code built before CUDA 12.8 fails with "no kernel image". Every stack's test runs real GPU work, not just an import.
+- gpu4pyscf is double precision, which these cards do at 1/64 of their single-precision speed: fine for small molecules. Tell customers before they plan big jobs on it.
+- Start-up over NFS: a big environment is tens of thousands of small files. The tests time a cold start, as they do for `pytorch`.
+
 ## When
 - First setup, and whenever `config/versions.yml` gets a new version.
 - Choosing a new PyTorch: the newest release with a build for the CUDA version the driver supports (R580: up to 13.0) and for these GPUs (Blackwell: 12.8 or newer). For example, 2.14.1 has builds for 12.6, 13.0 and 13.2: 12.6 can't run on Blackwell and 13.2 needs a newer driver, so it's 13.0. torchvision's matching release goes with it. torchaudio is left out while its releases lag behind torch's.

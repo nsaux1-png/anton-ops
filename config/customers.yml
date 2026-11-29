@@ -4,6 +4,7 @@
 #   ./cluster customer add --name "Acme Robotics" --billing-email ap@acme.example
 #   ./cluster user add c4821 --name "Alice Chen" --email alice@acme.example --key "ssh-ed25519 AAAA..."
 #   ./cluster user set kx47 max_gpus 6        ./cluster user suspend kx47
+#   ./cluster user key add kx47 --key-file phone.pub     ./cluster user key remove kx47 SHA256:...
 #
 # - Customer codes are "c" + four digits; they're also the customer's Linux group and Slurm account.
 #   c0001-c0099 are test customers (test: true): never billed, never on statements.
@@ -13,6 +14,7 @@
 # - max_gpus: on a customer, the most GPUs all its users can hold at once; on a user, that user's limit.
 # - status: active (default), suspended (can't log in or run jobs; files kept) or removed.
 # - role: user (default) or manager (sees the whole customer's usage and charges).
+# - ssh_keys: the user's SSH public keys, one per device (laptop, phone). No key is shared between people.
 
 defaults:
   storage_gb: 150
@@ -72,6 +74,7 @@ customers:
       nj95:
         name: "Nicolas Sawaya"
         email: "nicolas@azulenelabs.com"
-        ssh_key: "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIAXrJ+NcKhoqtUXcN4oyKcGsjcHHsLrjB+Yxflob9ze5 nicolas@azulenelabs.com"
+        ssh_keys:
+          - "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIAXrJ+NcKhoqtUXcN4oyKcGsjcHHsLrjB+Yxflob9ze5 nicolas@azulenelabs.com"
         role: "manager"
         max_gpus: 10

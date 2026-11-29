@@ -3,7 +3,9 @@
 #   own ~/.ssh/authorized_keys are ignored, so nobody can add one on the side.
 # - The other machines also take the head node's own key for head_admin, which ./cluster, Ansible and the
 #   tests log in with. Ansible reaches the compute nodes with that key, so the key files are written
-#   before sshd is told to read them, and a fresh login is tried at the end.
+#   before sshd is told to read them, and a fresh login is tried at the end; if it fails, the previous
+#   sshd settings are put back over the connection Ansible still has open.
+# - Key files of removed admins and customers are deleted. Cockpit's port is closed on the outside.
 # - No root logins over SSH, no passwords, no keyboard-interactive, no Kerberos (GSSAPI).
 - name: Folder for SSH keys
   ansible.builtin.file:
@@ -40,37 +42,112 @@
     path: /etc/ssh/authorized_keys/root
     state: absent
 
+# Only current admins and active customer users have key files. This runs after customer_access, so a
+# removed admin's or customer's file can't linger and keep working.
+- name: Key files on this machine
+  ansible.builtin.find:
+    paths: /etc/ssh/authorized_keys
+    file_type: any
+    hidden: true
+  register: key_files
+
+- name: No key files for anyone who isn't a current admin or an active customer user
+  ansible.builtin.file:
+    path: "{{ item }}"
+    state: absent
+  loop: "{{ key_files.files | map(attribute='path') | reject('in', wanted) | sort }}"
+  vars:
+    wanted: "{{ (admin_accounts.keys() | list
+                 + accounts.users | selectattr('status', 'equalto', 'active') | map(attribute='name') | list)
+                | map('regex_replace', '^', '/etc/ssh/authorized_keys/') | list }}"
+
+# Never Cockpit on the outside: SSH is the only way in (it's not running, but its port was open).
+- name: No Cockpit port in the public firewall zone
+  ansible.posix.firewalld:
+    zone: public
+    service: cockpit
+    state: disabled
+    permanent: true
+    immediate: true
+
+# The previous settings, so a failed change or login check below can put them back.
+- name: Current sshd login settings (for a rollback)
+  ansible.builtin.slurp:
+    src: /etc/ssh/sshd_config.d/01-cluster-logins.conf
+  register: old_logins_conf
+  failed_when: false
+  check_mode: false
+
 # sshd uses the first value it reads for each setting. This file is read first (sshd_config includes
 # sshd_config.d/*.conf at its top, and 01 sorts before 50-redhat.conf), so it wins outside Match blocks.
-- name: sshd logins, keys only
-  ansible.builtin.copy:
-    dest: /etc/ssh/sshd_config.d/01-cluster-logins.conf
-    content: |
-      # Managed by Ansible (ansible/roles/admin_access), SOP-108.
-      AuthorizedKeysFile /etc/ssh/authorized_keys/%u
-      PermitRootLogin no
-      PasswordAuthentication no
-      KbdInteractiveAuthentication no
-      GSSAPIAuthentication no
-    owner: root
-    group: root
-    mode: "0600"
-    validate: /usr/sbin/sshd -t -f %s
-  notify: Reload sshd (admin logins)
+# PerSourcePenalties: sshd itself slows down an address after refused logins. anton's own addresses are
+# exempt, as in fail2ban: the tests' refused logins come from them, and so do Ansible and the health check.
+- name: sshd logins, keys only, checked by a fresh login
+  block:
+    - name: sshd logins, keys only
+      ansible.builtin.copy:
+        dest: /etc/ssh/sshd_config.d/01-cluster-logins.conf
+        content: |
+          # Managed by Ansible (ansible/roles/admin_access), SOP-108.
+          AuthorizedKeysFile /etc/ssh/authorized_keys/%u
+          PermitRootLogin no
+          PasswordAuthentication no
+          KbdInteractiveAuthentication no
+          GSSAPIAuthentication no
+          PerSourcePenaltyExemptList {{ penalty_exempt | join(',') }}
+        owner: root
+        group: root
+        mode: "0600"
+        validate: /usr/sbin/sshd -t -f %s
+      vars:
+        penalty_exempt: "{{ ['127.0.0.0/8', '::1', cluster_network,
+                             hostvars[groups['head'][0]].upstream_ip, public_ssh_address] }}"
+      register: logins_conf
 
-- name: The whole sshd config is valid
-  ansible.builtin.command: /usr/sbin/sshd -t
-  changed_when: false
-  check_mode: false
+    - name: The whole sshd config is valid
+      ansible.builtin.command: /usr/sbin/sshd -t
+      changed_when: false
+      check_mode: false
 
-- name: Reload sshd now, before the login check
-  ansible.builtin.meta: flush_handlers
+    - name: Reload sshd with the new settings
+      ansible.builtin.systemd:
+        name: sshd
+        state: reloaded
+      when: logins_conf is changed
 
-- name: A fresh login from the head node still works
-  ansible.builtin.command: >-
-    ssh -o BatchMode=yes -o ControlPath=none -o ConnectTimeout=10 {{ inventory_hostname }} true
-  delegate_to: "{{ groups['head'][0] }}"
-  become: false
-  changed_when: false
-  check_mode: false
-  when: inventory_hostname not in groups['head']
+    - name: A fresh login from the head node still works
+      ansible.builtin.command: >-
+        ssh -o BatchMode=yes -o ControlPath=none -o ConnectTimeout=10 {{ inventory_hostname }} true
+      delegate_to: "{{ groups['head'][0] }}"
+      become: false
+      changed_when: false
+      check_mode: false
+      when: inventory_hostname not in groups['head']
+  # Over the connection Ansible still has open: put the old settings back, so the machine can't be left
+  # refusing the head node (douglas1 has no remote console yet).
+  rescue:
+    - name: Put the previous sshd login settings back
+      ansible.builtin.copy:
+        dest: /etc/ssh/sshd_config.d/01-cluster-logins.conf
+        content: "{{ old_logins_conf.content | b64decode }}"
+        owner: root
+        group: root
+        mode: "0600"
+      when: old_logins_conf.content is defined
+
+    - name: No login settings file if there wasn't one
+      ansible.builtin.file:
+        path: /etc/ssh/sshd_config.d/01-cluster-logins.conf
+        state: absent
+      when: old_logins_conf.content is not defined
+
+    - name: Reload sshd with the previous settings
+      ansible.builtin.systemd:
+        name: sshd
+        state: reloaded
+
+    - name: Stop here
+      ansible.builtin.fail:
+        msg: >-
+          The sshd change or the fresh login to {{ inventory_hostname }} failed (see above), so the previous
+          settings were put back. Check config/admins.yml and the head node's key, then apply again (SOP-108).

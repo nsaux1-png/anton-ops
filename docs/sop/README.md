@@ -19,6 +19,7 @@ Every build step and routine task on the cluster is an SOP: a page here, plus a 
 | [SOP-105](SOP-105-time.md) | Time sync | proved 2026-10-19 |
 | [SOP-106](SOP-106-system-logs.md) | System logs kept on disk | proved 2026-10-21 |
 | [SOP-107](SOP-107-kernel-options.md) | Extra kernel options | proved 2026-10-21 |
+| [SOP-108](SOP-108-admin-logins.md) | Admin logins: keys from `config/admins.yml`, no passwords, no root | proved 2026-11-28 |
 | [SOP-110](SOP-110-package-repos.md) | Package repositories | applied 2026-10-19 |
 | SOP-111 | NVIDIA driver | ◐ driver installed and tested (2026-10-21); written with the proof runs, after douglas1's BMC (COP-44) |
 | [SOP-130](SOP-130-shared-storage.md) | Shared storage: quotas, `/cluster`, NFS | proved on anton 2026-10-20; douglas1 2026-10-21 |

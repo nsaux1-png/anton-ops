@@ -17,7 +17,7 @@ CUSTOMERS = {
     "defaults": {"storage_gb": 150, "max_gpus": 4},
     "customers": {
         "c4821": {"name": "Acme", "users": {
-            "kx47": {"name": "Alice", "email": "alice@acme.example", "ssh_key": CUSTOMER_KEY}}},
+            "kx47": {"name": "Alice", "email": "alice@acme.example", "ssh_keys": [CUSTOMER_KEY]}}},
     },
 }
 GOOD = {"admins": {"papaya": {"name": "Nicolas", "keys": [MAC, PHONE]}}}

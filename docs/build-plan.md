@@ -18,7 +18,7 @@ Then commit and push. Status as of 2026-10-19.
 | 1.3 | **Admin web proxy on anton** (squid), on the cluster network only. Every request is logged. douglas1's `dnf` and admin shells use it. anton's firewall gets a separate zone for the cluster network, so cluster services never open on the upstream network. | 103 | | ✅ done 2026-10-19 |
 | 1.4 | **Network limits for customer jobs** on compute nodes: customer accounts (UID 2000 and up) can reach only the cluster network. That rules out the internet, the office network, the BMC and the admin proxy. Root and admin accounts aren't limited. | 104 | | ✅ done 2026-10-19 |
 | 1.5 | Time: anton serves time (chrony) to the cluster network; nodes sync from it | 105 | | ✅ done 2026-10-19 |
-| 1.6 | **SSH lockdown, moved up by the review:** password login off, no root login, then check from outside whether anton's public IPv6 address is reachable | 106 | Send your SSH public key (`papaya` has none, 2026-11-27); run the outside check from your phone's hotspot | Next: before the port forward for customers (decided 2026-11-27). MFA later. |
+| 1.6 | **SSH lockdown:** keys only for everyone, admins' keys from `config/admins.yml`, no root login, then check from outside whether anton's public IPv6 address is reachable | 108 | Make a key on each device; run the outside IPv6 check | ✅ done 2026-11-28 (SOP-108); the IPv6 check from outside still to do. MFA later. |
 | 1.7 | System logs kept on disk on every machine (the journal), so a failed boot leaves a record | 106 | | ✅ done 2026-10-21 |
 | 1.8 | Extra kernel options recorded in `nodes.yml` and checked (douglas1's GPU bring-up options) | 107 | | ✅ done 2026-10-21 |
 
@@ -29,7 +29,7 @@ Then commit and push. Status as of 2026-10-19.
 |---|---|---|---|---|
 | 2.1 | Read-only checks: Secure Boot, BIOS settings (Above 4G decoding, Resizable BAR), kernel headers | (ops log) | Change BIOS settings if needed (console or BMC) | ✅ done 2026-10-19 |
 | 2.2 | NVIDIA driver, in this order:<br>1. Update douglas1 to the newest kernel and reboot.<br>2. Install `kernel-devel-matched`.<br>3. Enable CRB and EPEL (for DKMS), with EPEL's Slurm excluded.<br>4. Install NVIDIA's `nvidia-driver:<branch>-open` module stream, version-locked.<br>5. Turn on persistence mode.<br><br>Checks: `nvidia-smi` shows all 10 GPUs, each GPU's PCIe link, and whether GPU use, memory and power readings work on GeForce. Proof runs: uninstall and reinstall, and a DKMS rebuild after a kernel update. | 111 | | ◐ driver working on douglas1, GPU tests 10/10 (2026-10-21, ops log 2026-10-21-douglas1-back). The 10-19 hang was during the restart, not the driver. Proof runs need reboots, so they wait for douglas1's BMC (Linear COP-44). |
-| 2.3 | Full-load test: all GPUs at full power for 1 hour, watching temperatures, power and errors | 112 | Be there and watch the room and power | |
+| 2.3 | ~~Full-load test: all GPUs at full power for 1 hour~~ | 112 | | dropped 2026-11-28 (the owner: not needed) |
 
 ## Phase 3: Package mirror (before the second node or the first customer)
 **Done after phase 7**: it's needed before the second node or the first customer, not before Slurm.
@@ -58,7 +58,7 @@ Then commit and push. Status as of 2026-10-19.
 | # | What Claude does | SOP | You | Status |
 |---|---|---|---|---|
 | 5.1 | `config/customers.yml` and `uids.yml`; `./cluster user add/suspend/remove`, `apply`; test customers `c0001`/`c0002` with `zz` users | 141, 201 | | ✅ done on anton 2026-10-20, douglas1 2026-10-21 |
-| 5.2 | fail2ban, root-owned customer SSH keys, hidden `/proc` (`ProtectProc=invisible`), home folder permissions, `0700` admin files | 142 | | ◐ root-owned keys, no customer passwords, hidden processes done on anton 2026-10-20 and douglas1 2026-10-21; fail2ban done 2026-10-20; the admin password question (1.6) open |
+| 5.2 | fail2ban, root-owned customer SSH keys, hidden `/proc` (`ProtectProc=invisible`), home folder permissions, `0700` admin files | 142 | | ◐ root-owned keys, no customer passwords, hidden processes done on anton 2026-10-20 and douglas1 2026-10-21; fail2ban done 2026-10-20; admin logins keys only too, 2026-11-28 (SOP-108) |
 | 5.3 | What customers get: packages that need root, Python 3.12, Apptainer, `module`, temporary files in their own space, a welcome message and the guide | 143 | | ✅ done 2026-10-21 |
 | 5.4 | The login node: per-user CPU and memory limits; customers reach the internet, SSH and Slurm, not the office network or admin services | 145 | | ✅ done 2026-10-21 |
 | 5.5 | Onboarding proved live: `customer add --test`, `user add`, credit, a first day of real use | 210 | | ✅ done 2026-10-21 (c0003, zz05) |

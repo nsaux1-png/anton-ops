@@ -161,6 +161,21 @@ class Logins(unittest.TestCase):
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertEqual(r.stdout.strip(), A)
 
+    def test_every_active_users_key_file_holds_exactly_their_keys(self):
+        # One key per device (ssh_keys), nothing more, on every machine; test users have their generated key.
+        def blobs(text):
+            return sorted(" ".join(line.split()[:2]) for line in text.splitlines() if line.strip())
+        for code, c in CONFIG["customers"].items():
+            for name, u in (c.get("users") or {}).items():
+                if u.get("status", "active") != "active":
+                    continue
+                want = (blobs(run(HEAD, f"sudo cat {u['ssh_key_file']}").stdout) if u.get("ssh_key_file")
+                        else blobs("\n".join(u["ssh_keys"])))
+                self.assertTrue(want, name)
+                for host in hosts():
+                    with self.subTest(user=name, host=host):
+                        self.assertEqual(blobs(run(host, f"sudo cat /etc/ssh/authorized_keys/{name}").stdout), want)
+
     def test_customer_cannot_add_their_own_keys(self):
         with tempfile.TemporaryDirectory() as d:
             key = os.path.join(d, "own")

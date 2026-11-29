@@ -6,10 +6,14 @@ usernames and customer codes, gives out IDs, and makes the small text edits ./cl
 customers.yml, so admins' comments and layout survive.
 """
 
+import base64
+import binascii
+import hashlib
 import json
 import os
 import random
 import re
+import struct
 
 import yaml
 
@@ -32,7 +36,7 @@ STATUSES = ("active", "suspended", "removed")
 ROLES = ("user", "manager")
 
 CUSTOMER_FIELDS = {"name", "billing_email", "test", "storage_gb", "max_gpus", "rates", "discount_percent", "users"}
-USER_FIELDS = {"name", "email", "ssh_key", "ssh_key_file", "status", "role", "max_gpus"}
+USER_FIELDS = {"name", "email", "ssh_keys", "ssh_key_file", "status", "role", "max_gpus"}
 DEFAULT_FIELDS = {"storage_gb", "max_gpus"}
 
 
@@ -55,6 +59,35 @@ def parse(text):
     if not isinstance(data, dict):
         raise ConfigError("customers.yml must have 'defaults:' and 'customers:' at the top")
     return data
+
+
+def is_public_key(key):
+    """Whether text is one SSH public key: the right shape, and data that decodes and names the same type."""
+    if not (isinstance(key, str) and "\n" not in key.strip() and KEY_RE.match(key.strip())):
+        return False
+    kind, data = key.split()[:2]
+    try:
+        raw = base64.b64decode(data, validate=True)
+        (length,) = struct.unpack(">I", raw[:4])
+    except (binascii.Error, struct.error):
+        return False
+    return raw[4:4 + length] == kind.encode()
+
+
+def key_blob(key):
+    """The part of a public key that identifies it: its type and data, without the comment."""
+    return " ".join(key.split()[:2])
+
+
+def key_comment(key):
+    parts = key.split(None, 2)
+    return parts[2].strip() if len(parts) > 2 else ""
+
+
+def fingerprint(key):
+    """The key's SHA256 fingerprint, as ssh-keygen -l prints it (SHA256:...)."""
+    raw = base64.b64decode(key.split()[1])
+    return "SHA256:" + base64.b64encode(hashlib.sha256(raw).digest()).decode().rstrip("=")
 
 
 def _is_int(value, minimum):
@@ -81,6 +114,7 @@ def problems(config):
         return found
 
     seen_users = {}
+    seen_keys = {}
     for code, c in customers.items():
         where = f"customer {code}"
         if not isinstance(code, str) or not CUSTOMER_RE.match(code):
@@ -130,20 +164,45 @@ def problems(config):
                 found.append(f"{uwhere}: needs a name")
             if not isinstance(u.get("email"), str) or "@" not in u["email"]:
                 found.append(f"{uwhere}: needs an email address")
-            if "ssh_key_file" in u and not is_test:
-                found.append(f"{uwhere}: ssh_key_file is only for test users; real users need ssh_key")
-            if "ssh_key" in u and "ssh_key_file" in u:
-                found.append(f"{uwhere}: give ssh_key or ssh_key_file, not both")
-            if "ssh_key" in u and not (isinstance(u["ssh_key"], str) and KEY_RE.match(u["ssh_key"].strip())):
-                found.append(f"{uwhere}: ssh_key doesn't look like an SSH public key")
-            if "ssh_key" not in u and "ssh_key_file" not in u:
-                found.append(f"{uwhere}: needs an ssh_key")
+            found += _key_problems(uwhere, username, u, is_test, seen_keys)
             if u.get("status", "active") not in STATUSES:
                 found.append(f"{uwhere}: status must be one of {', '.join(STATUSES)}")
             if u.get("role", "user") not in ROLES:
                 found.append(f"{uwhere}: role must be one of {', '.join(ROLES)}")
             if "max_gpus" in u and not _is_int(u["max_gpus"], 0):
                 found.append(f"{uwhere}: max_gpus must be a whole number, 0 or more")
+    return found
+
+
+def _key_problems(uwhere, username, u, is_test, seen_keys):
+    """A user's SSH keys: ssh_keys, a list with one key per device (real users), or ssh_key_file (test users).
+    No key may be shared between two people: a shared key is a shared account."""
+    found = []
+    if "ssh_key" in u:
+        found.append(f"{uwhere}: ssh_key is now ssh_keys, a list with one key per device "
+                     f"(./cluster user key add|remove|list)")
+    if "ssh_key_file" in u and not is_test:
+        found.append(f"{uwhere}: ssh_key_file is only for test users; real users need ssh_keys")
+    if "ssh_keys" in u and "ssh_key_file" in u:
+        found.append(f"{uwhere}: give ssh_keys or ssh_key_file, not both")
+    if "ssh_keys" not in u and "ssh_key_file" not in u and "ssh_key" not in u:
+        found.append(f"{uwhere}: needs ssh_keys (at least one SSH public key)")
+    if "ssh_keys" not in u:
+        return found
+    keys = u["ssh_keys"]
+    if not isinstance(keys, list) or not keys:
+        found.append(f"{uwhere}: ssh_keys must be a list with at least one key (to lock a user out, suspend them)")
+        return found
+    for key in keys:
+        if not is_public_key(key):
+            found.append(f"{uwhere}: {str(key)[:40]!r} doesn't look like an SSH public key")
+            continue
+        blob = key_blob(key)
+        if blob in seen_keys:
+            other = seen_keys[blob]
+            found.append(f"{uwhere}: key {fingerprint(key)} is listed twice" if other == username else
+                         f"{uwhere}: key {fingerprint(key)} is also {other}'s; everyone needs their own key")
+        seen_keys.setdefault(blob, username)
     return found
 
 
@@ -182,7 +241,7 @@ def accounts(config, uids):
                 "role": u.get("role", "user"),
                 "max_gpus": u.get("max_gpus", defaults["max_gpus"]),
                 "test": c.get("test", False),
-                "ssh_key": u.get("ssh_key"),
+                "ssh_keys": list(u.get("ssh_keys") or []),
                 "ssh_key_file": u.get("ssh_key_file"),
             })
     return {"customers": customers, "users": users}
@@ -339,7 +398,12 @@ def add_user_text(text, customer, username, fields):
     if c is None:
         raise ConfigError(f"customer {customer} isn't in customers.yml")
     c_end = _block_end(lines, c, 2)
-    block = [f"      {username}:"] + [f"        {k}: {_yaml_value(v)}" for k, v in fields.items()]
+    block = [f"      {username}:"]
+    for k, v in fields.items():
+        if isinstance(v, list):
+            block += [f"        {k}:"] + [f"          - {_yaml_value(item)}" for item in v]
+        else:
+            block.append(f"        {k}: {_yaml_value(v)}")
     u = _find(lines, "users", 4, c + 1, c_end)
     if u is None:
         new = lines[:c_end] + ["    users:"] + block + lines[c_end:]
@@ -370,6 +434,8 @@ def set_user_field_text(text, username, field, value):
     """customers.yml with one field of one user set (added if missing)."""
     if field not in USER_FIELDS:
         raise ConfigError(f"users have no field '{field}'")
+    if field == "ssh_keys":
+        raise ConfigError("SSH keys are changed with ./cluster user key add|remove")
     lines = text.splitlines()
     u = _user_line(lines, username)
     end = _block_end(lines, u, 6)
@@ -388,6 +454,79 @@ def set_user_field_text(text, username, field, value):
                 raise _layout_error()
             return result
     raise _layout_error()
+
+
+def _user_keys_after(result, username):
+    for c in parse(result)["customers"].values():
+        if username in (c.get("users") or {}):
+            return c["users"][username].get("ssh_keys")
+    raise _layout_error()
+
+
+def add_user_key_text(text, username, key):
+    """customers.yml with one more SSH key in a user's ssh_keys."""
+    key = key.strip()
+    if not is_public_key(key):
+        raise ConfigError(f"{key[:40]!r} doesn't look like an SSH public key")
+    before = find_user(parse(text), username)[1].get("ssh_keys") or []
+    if key_blob(key) in {key_blob(k) for k in before if isinstance(k, str)}:
+        raise ConfigError(f"{username} already has key {fingerprint(key)}")
+    lines = text.splitlines()
+    u = _user_line(lines, username)
+    end = _block_end(lines, u, 6)
+    i = _find(lines, "ssh_keys", 8, u + 1, end)
+    item = f"          - {_yaml_value(key)}"
+    if i is None:
+        lines[end:end] = ["        ssh_keys:", item]
+    elif re.match(r"^        ssh_keys:\s*(#.*)?$", lines[i]):
+        lines.insert(_block_end(lines, i, 8), item)
+    else:
+        raise _layout_error()
+    result = "\n".join(lines) + "\n"
+    if _user_keys_after(result, username) != before + [key]:
+        raise _layout_error()
+    return result
+
+
+def match_user_key(keys, which):
+    """The one key in keys that `which` names: its fingerprint, the key itself, or part of its comment."""
+    which = which.strip()
+    if which.startswith("SHA256:"):
+        found = [k for k in keys if fingerprint(k) == which]
+    elif is_public_key(which):
+        found = [k for k in keys if key_blob(k) == key_blob(which)]
+    else:
+        found = [k for k in keys if which and which in key_comment(k)]
+    if len(found) != 1:
+        listed = "; ".join(f"{fingerprint(k)} {key_comment(k)}".strip() for k in keys)
+        raise ConfigError(f"{'no' if not found else 'more than one'} key matches {which!r}. "
+                          f"Name it by fingerprint. The keys: {listed}")
+    return found[0]
+
+
+def remove_user_key_text(text, username, which):
+    """customers.yml without one of a user's SSH keys (named by fingerprint, key or part of its comment).
+    A user's last key can't be removed: suspend them instead."""
+    before = find_user(parse(text), username)[1].get("ssh_keys") or []
+    key = match_user_key(before, which)
+    if len(before) == 1:
+        raise ConfigError(f"that's {username}'s only key. Add the new one first, or suspend the user "
+                          f"(./cluster user suspend {username}).")
+    lines = text.splitlines()
+    u = _user_line(lines, username)
+    end = _block_end(lines, u, 6)
+    i = _find(lines, "ssh_keys", 8, u + 1, end)
+    if i is None:
+        raise _layout_error()
+    items = [j for j in range(i + 1, _block_end(lines, i, 8))
+             if lines[j].startswith("          - ") and yaml.safe_load(lines[j].strip()[2:]) == key]
+    if len(items) != 1:
+        raise _layout_error()
+    del lines[items[0]]
+    result = "\n".join(lines) + "\n"
+    if _user_keys_after(result, username) != [k for k in before if k != key]:
+        raise _layout_error()
+    return result
 
 
 def set_customer_field_text(text, code, field, value):

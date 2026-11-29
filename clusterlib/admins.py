@@ -6,11 +6,8 @@ account out) and any key that's also a customer's: an agent logging in as a cust
 able to log in as an admin.
 """
 
-import base64
-import binascii
 import os
 import re
-import struct
 
 import yaml
 
@@ -43,22 +40,8 @@ def parse(text):
     return data
 
 
-def is_public_key(key):
-    """Whether text is an SSH public key: the right shape, and data that decodes and names the same type."""
-    if not (isinstance(key, str) and cfg.KEY_RE.match(key.strip())):
-        return False
-    kind, data = key.split()[:2]
-    try:
-        raw = base64.b64decode(data, validate=True)
-        (length,) = struct.unpack(">I", raw[:4])
-    except (binascii.Error, struct.error):
-        return False
-    return raw[4:4 + length] == kind.encode()
-
-
-def key_blob(key):
-    """The part of a public key that identifies it: its type and data, without the comment."""
-    return " ".join(key.split()[:2])
+is_public_key = cfg.is_public_key
+key_blob = cfg.key_blob
 
 
 def customer_keys(customers):
@@ -66,8 +49,10 @@ def customer_keys(customers):
     found = {}
     for c in (customers.get("customers") or {}).values():
         for username, u in ((c or {}).get("users") or {}).items():
-            if isinstance(u, dict) and isinstance(u.get("ssh_key"), str):
-                found[key_blob(u["ssh_key"])] = username
+            keys = u.get("ssh_keys") if isinstance(u, dict) else None
+            for key in keys if isinstance(keys, list) else []:
+                if isinstance(key, str):
+                    found[key_blob(key)] = username
     return found
 
 

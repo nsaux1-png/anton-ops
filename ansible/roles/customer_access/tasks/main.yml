@@ -13,7 +13,7 @@
 - name: SSH keys of active customers
   ansible.builtin.copy:
     dest: "/etc/ssh/authorized_keys/{{ item.name }}"
-    content: "{{ item.ssh_key }}\n"
+    content: "{{ item.ssh_keys | join('\n') }}\n"   # one key per device
     owner: root
     group: root
     mode: "0644"

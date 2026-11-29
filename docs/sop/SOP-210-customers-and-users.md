@@ -14,15 +14,16 @@ The day-to-day way to change who can use the cluster. Each command:
 |---|---|
 | Add a customer | `./cluster customer add --name "Acme Robotics" --billing-email ap@acme.example [--storage-gb 500] [--max-gpus 8]`. It picks the code (`c` + four digits). `--test` makes a test customer (c0001-c0099), whose users are test users: zzNN, with a generated key and no `--key`. |
 | Change a customer | `./cluster customer set c4821 storage_gb 1000`. Fields: name, billing_email, storage_gb, max_gpus, discount_percent. |
-| Add a user | `./cluster user add c4821 --name "Alice Chen" --email alice@acme.example --key "ssh-ed25519 AAAA…"` (or `--key-file`), plus `--manager` or `--max-gpus 6` if needed. **It picks the username** and prints it; send it to the person. |
-| Change a user | `./cluster user set kx47 max_gpus 6`. Fields: name, email, ssh_key, role, max_gpus. |
+| Add a user | `./cluster user add c4821 --name "Alice Chen" --email alice@acme.example --key "ssh-ed25519 AAAA…"` (or `--key-file alice.pub`); repeat either for each device (laptop, phone). Plus `--manager` or `--max-gpus 6` if needed. **It picks the username** and prints it; send it to the person. |
+| Change a user | `./cluster user set kx47 max_gpus 6`. Fields: name, email, role, max_gpus. |
+| A user's SSH keys | `./cluster user key list kx47` (fingerprint and comment of each). A new device: `./cluster user key add kx47 --key-file phone.pub`. A lost or old one: `./cluster user key remove kx47 SHA256:…` (or part of the key's comment). The last key can't be removed: suspend the user instead. A key that's already someone else's is refused: a shared key is a shared account. A private key is refused, with a reminder to ask for the `.pub` file. |
 | Suspend / resume | `./cluster user suspend kx47`, `./cluster user resume kx47`. A suspended user can't log in or run jobs, and their files are kept. |
 | Remove | `./cluster user remove kx47`. Login and jobs are blocked for good; files are kept until the retention period ends (plan D18); the username and UID are never reused. |
 | See | `./cluster user list [c4821] [--json]`, `./cluster customer list [--json]`. Not logged: they only read the file. |
 
 ## Before you start
 - The repo has no uncommitted changes (`git -C ~/cluster status`).
-- For a new user: their **SSH public key** (it starts with `ssh-ed25519` or `ssh-rsa`), their name and email.
+- For a new user: their **SSH public key** (it starts with `ssh-ed25519` or `ssh-rsa`), one per device, their name and email.
 
 ## Expected result
 "Done and settled", and the user can log in with their key: `ssh <username>@<login address>`.

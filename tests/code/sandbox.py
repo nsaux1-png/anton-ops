@@ -13,6 +13,8 @@ import tempfile
 REPO = os.path.dirname(os.path.dirname(os.path.dirname(os.path.realpath(__file__))))
 KEY = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOlIa7dt5DISYUNqy1KetIR7aipepSVvgF5WjS1QB/5c test@laptop"
 ADMIN_KEY = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIFkUG2e6Lv0b4pFv1k3XvVf8sHqzS0b4vNQm9uJk2YdZ admin test laptop"
+PHONE_KEY = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIN5OhRbbsluoyujaa+cdoW7P4tZqqQnYfh4oOtJHdD5p test phone"
+NEW_KEY = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIF9tLBvciwMTpraGT3H7pO85jVbd8W8G28efR+ig339I bob@desk"   # a new user's
 
 # Stand-in for ansible-playbook: a check run reports 1 change until a real run has happened.
 FAKE_PLAYBOOK = """#!/bin/bash
@@ -73,7 +75,8 @@ customers:
       kx47:
         name: Alice
         email: alice@acme.example
-        ssh_key: {KEY}
+        ssh_keys:
+          - {KEY}
 """)
         self.write("config/admins.yml", f"""admins:
   papaya:
@@ -109,8 +112,10 @@ customers:
         self._tmp.cleanup()
 
     def write(self, relative, text):
-        with open(os.path.join(self.root, relative), "w") as f:
+        path = os.path.join(self.root, relative)
+        with open(path, "w") as f:
             f.write(text)
+        return path
 
     def read(self, relative):
         with open(os.path.join(self.root, relative)) as f:

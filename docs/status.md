@@ -31,9 +31,8 @@ Then send them their username, the login address and the guide.
 
 ## Before the first real customer
 **2026-11-27.** Decided: customers log in over SSH through a port forward to anton (MFA later); alerts go by email; prepaid only; anton is the login node. See the top of [`todo.md`](todo.md) for the details and who does what:
-1. Your SSH key, then the SSH lockdown (1.6), then the port forward and a login name. The login address goes in the guide.
-2. A Google Workspace account to send alerts and job emails from.
+1. ~~The SSH lockdown (1.6)~~ done 2026-11-28 (SOP-108). A login name (DNS) for the public address; it goes in the guide.
+2. An app password for `nicolas@copperandstone.ai`, to send alerts and job emails from (decided 2026-11-28).
 3. Prices (D29) and what a credit is worth (D40), the terms, and a support contact: Claude's proposal is in `todo.md`.
 4. Where off-site backups go (D39). Until then, customers' files aren't backed up.
-5. The one-hour full-load test of all 10 GPUs (D47), with someone near the machine.
-6. douglas1's BMC (Linear COP-44): Albert's IPMI zone, once there's a secure way in. Until then, a reboot that goes wrong needs someone at the machine.
+5. douglas1's BMC (Linear COP-44): Albert's IPMI zone, once there's a secure way in. Until then, a reboot that goes wrong needs someone at the machine.

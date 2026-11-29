@@ -11,7 +11,7 @@ In order. Done items move to the "Done" sections below, or are recorded in the o
 - [x] **you, 2026-11-28:** phone key tested (Termius, logged as "nicolas admin personal phone").
 - [ ] **you:** Mac key tested: `ssh -i ~/.ssh/anton_admin -o IdentitiesOnly=yes -o PasswordAuthentication=no -p 52200 papaya@47.36.77.48`. Then `IdentityFile ~/.ssh/anton_admin` and `IdentitiesOnly yes` under `Host anton` in the Mac's `~/.ssh/config`.
 - [ ] **you:** from the Mac, `nc -vz -w5 2600:6c82:100:d8:ae1f:6bff:fee8:1122 22`: is anton's IPv6 address open to the internet?
-- [ ] **Claude:** step 2: password logins off for everyone. The full live suite, SOP-108, ops log, build plan 1.6 done.
+- [x] **Claude, 2026-11-28:** step 2: password logins off for everyone; SOP-108. Reviewed by the advisor (Fable): stale key files now deleted, sshd's own penalties exempt anton's addresses, Cockpit closed on the outside, an automatic rollback if a node stops taking logins, and refusal tests that can't pass for the wrong reason.
 - [ ] **Claude:** remove the temporary passwordless sudo (`/etc/sudoers.d/90-papaya-temp`, build plan 11.3) once Ansible has another way to become root, e.g. sudo with a password it asks for once per run.
 - **Later:** MFA for SSH logins (customers and admins).
 
@@ -35,12 +35,26 @@ In order. Done items move to the "Done" sections below, or are recorded in the o
    - tiers as price multipliers: `gpu-low` 0.5×, `gpu` 1×, `gpu-debug` 1× (short, small), `gpu-high` 1.5×; at most 10 high-priority jobs in the queue in all (one per GPU), and maybe 3 per company
    - limits: defaults → company → user, set by an admin: max GPUs (4), queued jobs (500), running jobs (none), job length (7 days), high-priority jobs (3)
    - **you:** OK the numbers, or Claude goes with these
-7. [ ] **An agent guide:** `AGENTS.md` in each home folder and a line in the login message, telling an AI agent how to use the cluster (submit jobs, where to install, no internet in jobs, what costs credits).
-8. [ ] **Statements:** say that times are UTC.
-9. [ ] **Tidy-ups:** Slurm rebuilt with `libyaml-devel` and `json-c-devel` for `--json`/`--yaml` (SOP-151); the stale parts of `status.md` and `build-plan.md`.
+7. [ ] **More shared software** (asked 2026-11-28, "typical HPC software", so people use less of their storage). Plan in SOP-144, "Round 2". Each one a module, built once and never changed, with a live test on a GPU:
+   - `cuda/13.0`: NVIDIA's toolkit (nvcc, cuDNN) for building GPU code
+   - `ml`: PyTorch 2.14.1 for CUDA 13.0 with the Hugging Face stack (transformers, datasets, accelerate, peft), Lightning, bitsandbytes, JupyterLab, and the usual numpy/scipy/pandas/scikit-learn/matplotlib
+   - `jax`: JAX 0.12 for CUDA 13
+   - `chem`: PySCF with gpu4pyscf, xtb, tblite, CREST, ASE, RDKit, Open Babel, OpenMM, OpenFF, MDAnalysis, mdtraj, pymatgen, phonopy, Psi4
+   - `gromacs`: GROMACS 2026.3, GPU build
+   - `llama.cpp`: GPU build, for running GGUF models
+   - more everyday tools on every machine: `ninja`, GCC 14 (`gcc-toolset-14`), `pigz`, `nvtop`, `rclone`, `aria2`
+   - **Later, when someone asks:** CUDA 12.9, vLLM, machine-learned potentials (MACE and similar), TensorFlow and RAPIDS images, LAMMPS for GPUs, CP2K and Quantum ESPRESSO, shared model weights (licences first). Licensed codes (VASP, Gaussian, ORCA, AMBER) customers bring themselves.
+8. [ ] **An agent guide:** `AGENTS.md` in each home folder and a line in the login message, telling an AI agent how to use the cluster (submit jobs, where to install, no internet in jobs, what costs credits).
+9. [ ] **Statements:** say that times are UTC.
+10. [ ] **Things the system promises but doesn't do yet** (found 2026-11-28):
+    - **Slurm drains a node with a broken GPU** before the next job lands on it (`HealthCheckProgram`). Today `./cluster health` notices, but Slurm keeps sending jobs there and customers pay for them.
+    - **Files deleted 30 days after the balance goes negative, with warnings first** is in the proposed terms, but nothing does it. Build it (with the email warnings) or take it out of the terms.
+    - **OS updates on anton**, and a drain step for `./cluster upgrade` (SOP-201 covers only the compute nodes, and only while idle).
+    - **Disk wear** (SMART, NVMe wear) in `./cluster health` and the alerts.
+11. [ ] **Tidy-ups:** Slurm rebuilt with `libyaml-devel` and `json-c-devel` for `--json`/`--yaml` (SOP-151); the stale parts of `status.md` and `build-plan.md`.
 
 ### C. Needs a decision or something from you
-- [ ] **you: a mail account** (D34): a Google Workspace account to send from (e.g. `cluster@copperandstone.ai`) with 2-Step Verification and an app password, and who gets the alerts. Then **Claude**: send-only mail on anton; health alerts; the weekly test results; Slurm's job emails (slurmctld logs `Configured MailProg is invalid` today); welcome emails. **Today nobody hears when something breaks or a weekly test fails.**
+- [ ] **you: a mail account** (D34). Decided 2026-11-28: send from `nicolas@copperandstone.ai` for now, and alerts go there. **you:** an app password for it, put on anton in `/etc/cluster/secrets/smtp-password` (steps given 2026-11-28). Then **Claude**: send-only mail on anton; health alerts; the weekly test results; Slurm's job emails (slurmctld logs `Configured MailProg is invalid` today); welcome emails. Also with email: low-balance warnings to each company's managers, monthly statements to the billing email, and a way to message every user (maintenance). **Today nobody hears when something breaks or a weekly test fails.**
 - [ ] **you: prices** (D29), what 1 credit is worth (D40), the terms (11.2). Prepaid only (decided 2026-11-27). Claude's proposal:
   - **$0.40 per GPU-hour**, with its 5 cores and 24 GB. Vast.ai's RTX 5070 Ti listings had a median of about $0.31 in Nov 2026, without storage, and from hosts of mixed reliability.
   - **$0.05 per GiB-month** of storage, on the month's peak, as now. **1 credit = $1.** Minimum top-up $100.
@@ -50,12 +64,14 @@ In order. Done items move to the "Done" sections below, or are recorded in the o
 - [ ] **you / Albert: a DNS name** for the login address, e.g. `login.copperandstone.ai`. Then **Claude** puts it in the guide and the welcome message.
 - [ ] **you: off-site backups** (D39). Today the ledger and config are backed up nightly to `/raiddrive` (same building); **customers' files aren't backed up at all** (accepted 2026-11-27). The guide and the terms say so.
 - [ ] **you: allocations like NERSC's?** One person charging to more than one project. Today a customer is one allocation, and a user belongs to one customer.
+- [ ] **you: how customers pay.** Prepaid: an invoice (Mercury?) or a card payment (Stripe?), then `./cluster credits topup … --ref <invoice>`. Then **Claude** writes the SOP.
+- [ ] **you: the GeForce driver's licence.** As far as we know, NVIDIA's licence for GeForce drivers has a "no datacenter deployment" clause. Whether renting out these cards counts is a business and legal question, worth checking before advertising.
+- [ ] **you: power.** Does each machine turn itself back on after a power cut (a BIOS setting), and is there a UPS? Slurm and the services come back by themselves; the tests can check that after the BMC work.
 - [ ] **you, optional:** a guard that stops customers opening their home folders to colleagues (`chmod`).
 
 ### D. Hardware and people
 - [ ] **Albert: douglas1's BMC** (Linear COP-44): its port on the cluster switch, a fixed address, its login recorded, so its console and power button can be reached remotely. Then **Claude**: keep it out of reach of customer jobs (its own network, or the compute nodes' block list); a supervised reboot test, the self-recovering way (hardware watchdog `sp5100_tco` plus a one-time GRUB entry); drop `initcall_debug`; the driver's proof runs (SOP-111).
 - [ ] **you:** what Albert saw and changed at douglas1's console on 10-20: screen messages, GPU `0000:01:00.0` reseated, the 4 TB NVMe fitted, BIOS settings?
-- [ ] **you + Albert: the one-hour full-load test of all 10 GPUs** (D47, build plan 2.3). Someone near the machine (heat, power).
 - [ ] **Claude, with you around: the package mirror** (build plan 3.1, 3.2): tens of GB over the office network, before a second node or the first paying customer.
 - [ ] **you: a month's dry run of billing** with real jobs, and review a test statement (build plan 7.3).
 - [ ] **you: the first friendly customer** (build plan 11.4).
@@ -71,6 +87,7 @@ In order. Done items move to the "Done" sections below, or are recorded in the o
 - A separate login node (plan D6) and a bigger storage server (D22) as the cluster grows.
 
 ## Done
+- **2026-11-28:** the one-hour full-load test of all 10 GPUs (D47, build plan 2.3) is dropped: not needed (the owner).
 - **2026-11-27:** your own account, as a normal customer: **Azulene Labs (`c6780`)**, you as `nj95`, its manager. 500 GB, up to 10 GPUs, a 10,000-credit grant ([ops log](ops-log/2026-11-27-azulene-labs.md)). Q8: anton stays the login node. The port forward `47.36.77.48:52200` → anton's SSH was found already in use, with outside scanners trying passwords (fail2ban had banned 12), which made the lockdown (A) urgent.
 - **2026-10-17 to 10-22, the original plan (its sections 4 to 9):** time sync, firewall zones, NFS, customer accounts with fixed IDs, munge, the NVIDIA driver, Slurm (controller, database, node, GPUs, cgroups), billing and credits, test customers and `./cluster test` (weekly on a timer; code tests run on the cluster, not GitHub), customer software (venv, conda, PyTorch, Apptainer) with live tests, onboarding. Details in `build-plan.md`, `status.md` and the ops logs. Checked against the repo 2026-11-28.
 

@@ -10,6 +10,8 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.dirname(os.path.realp
 from clusterlib import config as cfg   # noqa: E402
 
 KEY = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOlIa7dt5DISYUNqy1KetIR7aipepSVvgF5WjS1QB/5c alice@laptop"
+PHONE = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIN5OhRbbsluoyujaa+cdoW7P4tZqqQnYfh4oOtJHdD5p alice phone"
+OTHER = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIF9tLBvciwMTpraGT3H7pO85jVbd8W8G28efR+ig339I bob@desk"
 
 SAMPLE = f"""# Customers (test sample)
 defaults:
@@ -34,7 +36,8 @@ customers:
       kx47:
         name: Alice Chen
         email: alice@acme.example
-        ssh_key: {KEY}
+        ssh_keys:
+          - {KEY}
         max_gpus: 6   # override
   c5000:
     name: Empty Co
@@ -69,16 +72,46 @@ class Checking(unittest.TestCase):
         self.assertProblem(SAMPLE.replace("kx47", "kx477"), "two letters")
 
     def test_a_username_can_only_appear_once(self):
-        twice = SAMPLE.replace("    users: {}\n", f"    users:\n      kx47:\n        name: X\n        email: x@y\n        ssh_key: {KEY}\n")
+        twice = SAMPLE.replace("    users: {}\n", f"    users:\n      kx47:\n        name: X\n        email: x@y\n        ssh_keys: [{OTHER}]\n")
         self.assertProblem(twice, "also listed under")
 
     def test_required_user_fields(self):
         self.assertProblem(SAMPLE.replace("        email: alice@acme.example\n", ""), "needs an email")
-        self.assertProblem(SAMPLE.replace(f"        ssh_key: {KEY}\n", ""), "needs an ssh_key")
+        self.assertProblem(SAMPLE.replace(f"        ssh_keys:\n          - {KEY}\n", ""), "needs ssh_keys")
         self.assertProblem(SAMPLE.replace(KEY, "not-a-key"), "doesn't look like an SSH public key")
 
+    def test_ssh_keys(self):
+        two = SAMPLE.replace(f"          - {KEY}\n", f"          - {KEY}\n          - {PHONE}\n")
+        self.assertEqual(cfg.problems(cfg.parse(two)), [])
+        # a key must really decode, not just look right
+        self.assertProblem(SAMPLE.replace(KEY, "ssh-ed25519 not a key!"), "doesn't look like an SSH public key")
+        self.assertProblem(SAMPLE.replace(KEY, "ssh-ed25519 AAAAB3NzaC1yc2EAAAADAQABAAABAQ== x"), "doesn't look like")
+        self.assertProblem(SAMPLE.replace(f"          - {KEY}\n", "          - -----BEGIN OPENSSH PRIVATE KEY-----\n"),
+                           "doesn't look like")
+        self.assertProblem(SAMPLE.replace(f"        ssh_keys:\n          - {KEY}\n", "        ssh_keys: []\n"),
+                           "at least one key")
+        self.assertProblem(SAMPLE.replace(f"        ssh_keys:\n          - {KEY}\n", f"        ssh_keys: {KEY}\n"),
+                           "must be a list")
+        # the old single-key field gets a pointer to the new one
+        self.assertProblem(SAMPLE.replace(f"        ssh_keys:\n          - {KEY}\n", f"        ssh_key: {KEY}\n"),
+                           "ssh_key is now ssh_keys")
+
+    def test_a_key_is_never_shared_between_people(self):
+        shared = SAMPLE.replace("    users: {}\n", f"    users:\n      bt82:\n        name: Bob\n        email: b@x.example\n"
+                                                    f"        ssh_keys: [\"{KEY.rsplit(' ', 1)[0]} bob's copy\"]\n")
+        self.assertProblem(shared, "is also kx47's; everyone needs their own key")
+        twice = SAMPLE.replace(f"          - {KEY}\n", f"          - {KEY}\n          - {KEY.replace('alice@laptop', 'again')}\n")
+        self.assertProblem(twice, "is listed twice")
+
+    def test_fingerprints_match_ssh_keygen(self):
+        import subprocess, tempfile
+        with tempfile.NamedTemporaryFile("w", suffix=".pub") as f:
+            f.write(KEY + "\n"); f.flush()
+            out = subprocess.run(["ssh-keygen", "-lf", f.name], capture_output=True, text=True).stdout
+        self.assertEqual(out.split()[1], cfg.fingerprint(KEY))
+
     def test_only_test_users_may_use_key_files(self):
-        self.assertProblem(SAMPLE.replace(f"ssh_key: {KEY}", "ssh_key_file: /tmp/k.pub"), "only for test users")
+        self.assertProblem(SAMPLE.replace(f"ssh_keys:\n          - {KEY}", "ssh_key_file: /tmp/k.pub"), "only for test users")
 
     def test_status_role_and_numbers(self):
         self.assertProblem(SAMPLE.replace("role: manager", "role: boss"), "role must be one of")
@@ -189,7 +222,7 @@ class Names(unittest.TestCase):
 
 class TextEdits(unittest.TestCase):
     def test_add_user_keeps_comments_and_other_users(self):
-        out = cfg.add_user_text(SAMPLE, "c4821", "bt82", {"name": "Bob Smith", "email": "bob@acme.example", "ssh_key": KEY})
+        out = cfg.add_user_text(SAMPLE, "c4821", "bt82", {"name": "Bob Smith", "email": "bob@acme.example", "ssh_keys": [OTHER]})
         self.assertIn("users:   # people", out)
         self.assertIn("        max_gpus: 6   # override", out)
         self.assertIn("# Customers (test sample)", out)
@@ -199,23 +232,23 @@ class TextEdits(unittest.TestCase):
         self.assertEqual(cfg.problems(cfg.parse(out)), [])
 
     def test_add_first_user_to_an_empty_customer(self):
-        out = cfg.add_user_text(SAMPLE, "c5000", "qr12", {"name": "Q R", "email": "q@r.example", "ssh_key": KEY})
+        out = cfg.add_user_text(SAMPLE, "c5000", "qr12", {"name": "Q R", "email": "q@r.example", "ssh_keys": [OTHER]})
         self.assertEqual(set(cfg.parse(out)["customers"]["c5000"]["users"]), {"qr12"})
         self.assertEqual(cfg.problems(cfg.parse(out)), [])
 
     def test_awkward_values_are_quoted_safely(self):
         name = 'Zoë "Z" O\'Neil: #1'
-        out = cfg.add_user_text(SAMPLE, "c4821", "bt82", {"name": name, "email": "z@x.example", "ssh_key": KEY})
+        out = cfg.add_user_text(SAMPLE, "c4821", "bt82", {"name": name, "email": "z@x.example", "ssh_keys": [KEY]})
         self.assertEqual(cfg.parse(out)["customers"]["c4821"]["users"]["bt82"]["name"], name)
 
     def test_add_user_to_unknown_customer(self):
         with self.assertRaises(cfg.ConfigError):
-            cfg.add_user_text(SAMPLE, "c7777", "bt82", {"name": "B", "email": "b@x", "ssh_key": KEY})
+            cfg.add_user_text(SAMPLE, "c7777", "bt82", {"name": "B", "email": "b@x", "ssh_keys": [KEY]})
 
     def test_unusual_layout_is_refused_not_mangled(self):
-        flow = SAMPLE.replace("    users:   # people\n      kx47:", "    users: {kx47: {name: A, email: a@b, ssh_key: x}}\n      xx47:")
+        flow = SAMPLE.replace("    users:   # people\n      kx47:", "    users: {kx47: {name: A, email: a@b, ssh_keys: [x]}}\n      xx47:")
         with self.assertRaises(cfg.ConfigError):
-            cfg.add_user_text(flow, "c4821", "bt82", {"name": "B", "email": "b@x", "ssh_key": KEY})
+            cfg.add_user_text(flow, "c4821", "bt82", {"name": "B", "email": "b@x", "ssh_keys": [KEY]})
 
     def test_set_user_field_replaces_or_adds(self):
         out = cfg.set_user_field_text(SAMPLE, "kx47", "max_gpus", 2)
@@ -224,6 +257,48 @@ class TextEdits(unittest.TestCase):
         out = cfg.set_user_field_text(SAMPLE, "kx47", "status", "suspended")
         self.assertEqual(cfg.parse(out)["customers"]["c4821"]["users"]["kx47"]["status"], "suspended")
         self.assertEqual(cfg.parse(out)["customers"]["c0001"]["users"]["zz01"].get("status"), None)
+
+    def test_add_user_with_two_keys_writes_a_list(self):
+        out = cfg.add_user_text(SAMPLE, "c4821", "bt82", {"name": "B", "email": "b@x.example", "ssh_keys": [OTHER, PHONE]})
+        self.assertIn(f'        ssh_keys:\n          - "{OTHER}"\n          - "{PHONE}"', out)
+        self.assertEqual(cfg.parse(out)["customers"]["c4821"]["users"]["bt82"]["ssh_keys"], [OTHER, PHONE])
+        self.assertEqual(cfg.problems(cfg.parse(out)), [])
+
+    def test_add_a_key(self):
+        out = cfg.add_user_key_text(SAMPLE, "kx47", PHONE)
+        self.assertEqual(cfg.find_user(cfg.parse(out), "kx47")[1]["ssh_keys"], [KEY, PHONE])
+        self.assertIn("        max_gpus: 6   # override", out)        # the rest of the user is untouched
+        self.assertEqual(cfg.problems(cfg.parse(out)), [])
+        with self.assertRaisesRegex(cfg.ConfigError, "already has key"):
+            cfg.add_user_key_text(out, "kx47", PHONE.replace("alice phone", "same key, new comment"))
+        with self.assertRaisesRegex(cfg.ConfigError, "doesn't look like"):
+            cfg.add_user_key_text(SAMPLE, "kx47", "ssh-ed25519 nope")
+        with self.assertRaises(cfg.ConfigError):
+            cfg.add_user_key_text(SAMPLE, "nope", PHONE)
+
+    def test_add_a_key_to_the_last_user_in_the_file(self):
+        text = SAMPLE.replace("  c5000:\n    name: Empty Co\n    users: {}\n", "")
+        out = cfg.add_user_key_text(text, "kx47", PHONE)
+        self.assertEqual(cfg.find_user(cfg.parse(out), "kx47")[1]["ssh_keys"], [KEY, PHONE])
+
+    def test_remove_a_key_by_fingerprint_comment_or_key(self):
+        two = cfg.add_user_key_text(SAMPLE, "kx47", PHONE)
+        for which in (cfg.fingerprint(PHONE), "phone", PHONE):
+            out = cfg.remove_user_key_text(two, "kx47", which)
+            self.assertEqual(cfg.find_user(cfg.parse(out), "kx47")[1]["ssh_keys"], [KEY], which)
+            self.assertEqual(out, SAMPLE)
+        with self.assertRaisesRegex(cfg.ConfigError, "more than one key matches"):
+            cfg.remove_user_key_text(two, "kx47", "alice")
+        with self.assertRaisesRegex(cfg.ConfigError, "no key matches"):
+            cfg.remove_user_key_text(two, "kx47", "tablet")
+
+    def test_the_last_key_cant_be_removed(self):
+        with self.assertRaisesRegex(cfg.ConfigError, "only key.*suspend"):
+            cfg.remove_user_key_text(SAMPLE, "kx47", "laptop")
+
+    def test_keys_arent_set_as_a_field(self):
+        with self.assertRaisesRegex(cfg.ConfigError, "user key add"):
+            cfg.set_user_field_text(SAMPLE, "kx47", "ssh_keys", [KEY])
 
     def test_set_unknown_user_or_field(self):
         with self.assertRaises(cfg.ConfigError):
@@ -237,7 +312,7 @@ class TextEdits(unittest.TestCase):
         self.assertEqual(c["storage_gb"], 500)
         self.assertEqual(c["users"], {})
         self.assertEqual(cfg.problems(cfg.parse(out)), [])
-        out2 = cfg.add_user_text(out, "c6000", "ab12", {"name": "A B", "email": "a@b.example", "ssh_key": KEY})
+        out2 = cfg.add_user_text(out, "c6000", "ab12", {"name": "A B", "email": "a@b.example", "ssh_keys": [OTHER]})
         self.assertIn("ab12", cfg.parse(out2)["customers"]["c6000"]["users"])
 
     def test_set_customer_field(self):

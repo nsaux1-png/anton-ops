@@ -18,7 +18,7 @@ def cluster_accounts(customers, uids):
     for user in accounts["users"]:
         if user["ssh_key_file"]:
             with open(user["ssh_key_file"]) as f:
-                user["ssh_key"] = f.read().strip()
+                user["ssh_keys"] = [f.read().strip()]
     return accounts
 
 

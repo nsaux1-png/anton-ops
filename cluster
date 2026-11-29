@@ -418,13 +418,26 @@ def change_config(args, log, message, edit):
     return run_playbook(args, log, "site.yml")
 
 
-def read_key(args):
-    if bool(args.key) == bool(args.key_file):
-        raise Refused("Give the user's SSH public key with --key or --key-file (one of them).")
-    if args.key_file:
-        with open(args.key_file) as f:
-            return f.read().strip()
-    return args.key.strip()
+def read_keys(args):
+    """The SSH public keys from --key and --key-file (each can be given more than once): one per device."""
+    keys = [k.strip() for k in (args.key or [])]
+    for path in args.key_file or []:
+        with open(path) as f:
+            text = f.read()
+        if "PRIVATE KEY" in text:
+            raise Refused(f"{path} is a private key. Never send or store it: ask for the .pub file instead.")
+        lines = [line.strip() for line in text.splitlines() if line.strip() and not line.startswith("#")]
+        if len(lines) != 1:
+            raise Refused(f"{path} should hold exactly one public key (the .pub file), not {len(lines)} lines")
+        keys.append(lines[0])
+    if not keys:
+        raise Refused("Give the user's SSH public key with --key or --key-file (repeat either for more devices).")
+    for key in keys:
+        if "PRIVATE KEY" in key:
+            raise Refused("That's a private key. Never send or store it: ask for the .pub file instead.")
+        if not cfg.is_public_key(key):
+            raise Refused(f"{key[:40]!r} doesn't look like an SSH public key (the one line from the .pub file)")
+    return keys
 
 
 def cmd_user_add(args, log):
@@ -438,7 +451,7 @@ def cmd_user_add(args, log):
         fields = {"name": args.name, "email": args.email, "ssh_key_file": f"{TEST_KEY_DIR}/{username}.pub"}
     else:
         username = cfg.new_username(taken)
-        fields = {"name": args.name, "email": args.email, "ssh_key": read_key(args)}
+        fields = {"name": args.name, "email": args.email, "ssh_keys": read_keys(args)}
     if args.manager:
         fields["role"] = "manager"
     if args.max_gpus is not None:
@@ -448,7 +461,7 @@ def cmd_user_add(args, log):
                          lambda text: cfg.add_user_text(text, args.customer, username, fields))
 
 
-USER_SETTABLE = {"name": str, "email": str, "ssh_key": str, "role": str, "max_gpus": int}
+USER_SETTABLE = {"name": str, "email": str, "role": str, "max_gpus": int}   # keys: ./cluster user key
 CUSTOMER_SETTABLE = {"name": str, "billing_email": str, "storage_gb": int, "max_gpus": int, "discount_percent": int}
 
 
@@ -465,6 +478,30 @@ def cmd_user_set(args, log):
     value = typed(USER_SETTABLE, args.field, args.value)
     return change_config(args, log, f"Set {args.user} {args.field}",
                          lambda text: cfg.set_user_field_text(text, args.user, args.field, value))
+
+
+def cmd_user_key(args, log):
+    code, user = cfg.find_user(cfg.load(), args.user)
+    if args.key_action == "list":
+        keys = user.get("ssh_keys") or []
+        if user.get("ssh_key_file"):
+            print(f"{args.user} is a test user: its key is made by ./cluster ({user['ssh_key_file']})")
+        for key in keys:
+            print(f"{cfg.fingerprint(key)}  {cfg.key_comment(key)}")
+        return EXIT_OK
+    if user.get("ssh_key_file"):
+        raise Refused(f"{args.user} is a test user: its key is made by ./cluster, not set by hand")
+    if args.key_action == "add":
+        keys = read_keys(args)
+        def edit(text):
+            for key in keys:
+                text = cfg.add_user_key_text(text, args.user, key)
+            return text
+        what = ", ".join(cfg.fingerprint(k) for k in keys)
+        return change_config(args, log, f"User {args.user}: add SSH key {what}", edit)
+    key = cfg.match_user_key(user.get("ssh_keys") or [], args.which)
+    return change_config(args, log, f"User {args.user}: remove SSH key {cfg.fingerprint(key)}",
+                         lambda text: cfg.remove_user_key_text(text, args.user, args.which))
 
 
 def cmd_user_status(status):
@@ -619,14 +656,14 @@ def build_parser():
         p.add_argument("--yes", action="store_true", help="don't ask (for cron and agents)")
         p.set_defaults(limit=None, tags=None, allow_dirty=False)
 
-    p = sub.add_parser("user", help="customers' users: add, set, suspend, resume, remove, list")
+    p = sub.add_parser("user", help="customers' users: add, set, key, suspend, resume, remove, list")
     users = p.add_subparsers(dest="action", required=True, metavar="action")
     q = users.add_parser("add", help="add a user to a customer (picks the username)")
     q.add_argument("customer")
     q.add_argument("--name", required=True, help="the person's full name (kept in the admin config only)")
     q.add_argument("--email", required=True)
-    q.add_argument("--key", help="their SSH public key")
-    q.add_argument("--key-file", help="a file holding their SSH public key")
+    q.add_argument("--key", action="append", help="their SSH public key (repeat for each device)")
+    q.add_argument("--key-file", action="append", help="their .pub file (repeat for each device)")
     q.add_argument("--manager", action="store_true", help="can see the whole customer's usage and charges")
     q.add_argument("--max-gpus", type=int, help="this user's GPU limit (default: defaults.max_gpus)")
     change_options(q)
@@ -637,6 +674,22 @@ def build_parser():
     q.add_argument("value")
     change_options(q)
     q.set_defaults(func=cmd_user_set)
+    q = users.add_parser("key", help="a user's SSH keys, one per device: add, remove, list")
+    keys = q.add_subparsers(dest="key_action", required=True, metavar="key_action")
+    k = keys.add_parser("add", help="add a key (a new laptop, a phone)")
+    k.add_argument("user")
+    k.add_argument("--key", action="append", help="the SSH public key (repeat for more)")
+    k.add_argument("--key-file", action="append", help="a .pub file (repeat for more)")
+    change_options(k)
+    k.set_defaults(func=cmd_user_key)
+    k = keys.add_parser("remove", help="remove a key (a lost or old device); not the user's last one")
+    k.add_argument("user")
+    k.add_argument("which", help="the key's fingerprint (SHA256:...), the key itself, or part of its comment")
+    change_options(k)
+    k.set_defaults(func=cmd_user_key)
+    k = keys.add_parser("list", help="a user's keys: fingerprint and comment")
+    k.add_argument("user")
+    k.set_defaults(func=cmd_user_key, readonly=True)
     for status, verb, text in [("suspended", "suspend", "block login and jobs; files are kept"),
                                ("active", "resume", "undo a suspension"),
                                ("removed", "remove", "block login and jobs for good; the username is never reused")]:

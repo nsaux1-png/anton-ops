@@ -27,6 +27,7 @@ Every run is logged in `/var/log/cluster-ops/`: who, when, which commit, the ful
 |---|---|
 | `cluster` | The command itself: argument parsing, logging, the apply flow |
 | `clusterlib/config.py` | Reads and checks `customers.yml`, `uids.yml` and the prices; picks usernames and IDs; edits the files safely |
+| `clusterlib/admins.py` | Reads and checks `admins.yml` (SOP-108): real public keys with a device comment, no admin without keys, no key shared with a customer, no root |
 | `clusterlib/billing.py` | The money logic: prices, job costs, credit batches used soonest-expiring first, expiry, storage peaks, Slurm credit limits, the grace period. No database or Slurm in it, so it's fully testable |
 | `clusterlib/ledger.py` | The ledger in MariaDB (`cluster_ledger`): every credit movement, append-only, one customer at a time |
 | `clusterlib/billing_cli.py` | `cluster-billing` on anton: hourly charging, sync, the admin money commands, what customers see |
@@ -38,6 +39,7 @@ Every run is logged in `/var/log/cluster-ops/`: who, when, which commit, the ful
 | File | What's in it |
 |---|---|
 | `nodes.yml` | Machines, addresses, hardware, Slurm node sizes, kernel options, the GPUs' PCIe links |
+| `admins.yml` | Admin accounts and their SSH keys, one per device (SOP-108) |
 | `customers.yml` | Customers and their users. Normally changed through `./cluster customer` and `./cluster user` |
 | `uids.yml` | Fixed user and group IDs, given out by code, never reused |
 | `rates.yml` | Default prices, each from a date (placeholders until D29) |
@@ -51,6 +53,7 @@ Every run is logged in `/var/log/cluster-ops/`: who, when, which commit, the ful
 | `kernel_args` | all | Extra kernel options from `nodes.yml`; never reboots | 107 |
 | `repos` | all | Package repositories (CRB, EPEL without its Slurm) | 110 |
 | `accounts` | all | Customer groups and users, with fixed IDs | 141 |
+| `admin_access` | all | Admin logins: the keys from `admins.yml` in root-owned files, keys only for everyone, no root login | 108 |
 | `customer_access` | all | Customer logins: root-owned SSH keys, no passwords, other users' processes hidden | 142 |
 | `user_environment` | all | What customers get: packages, Python 3.12, Apptainer, `module`, temporary files, welcome message, the guide | 143 |
 | `login_node` | login nodes | Limits for each customer user, and customers' network rules on the login node | 145 |
@@ -99,5 +102,5 @@ Every run is logged in `/var/log/cluster-ops/`: who, when, which commit, the ful
 | Folder | What |
 |---|---|
 | `tests/code/` (132 tests) | The code without the cluster: the `./cluster` command in a throwaway copy of the repo (`sandbox.py`), config and usernames, billing logic, `job_submit.lua`, Slurm account plans, health, the shared software's logic, and the roles' rules (previews see every change, tasks that run only for real have a reason, no templated parameter names, mounts go through the host) |
-| `tests/live/` (21 test files) | Real checks on the machines, run as test customers where it matters: hosts, logs, kernel options, repos, proxy, customer network, time, storage, accounts and logins, the login node, what customers get, the shared software, job scratch, the GPU driver and GPU work, Slurm's controller and job rules, Slurm on GPU nodes (real jobs, logins), billing with real jobs and the grace period, the ledger, backups, and a new customer's first day |
+| `tests/live/` (22 test files) | Real checks on the machines, run as test customers where it matters: admin logins, hosts, logs, kernel options, repos, proxy, customer network, time, storage, accounts and logins, the login node, what customers get, the shared software, job scratch, the GPU driver and GPU work, Slurm's controller and job rules, Slurm on GPU nodes (real jobs, logins), billing with real jobs and the grace period, the ledger, backups, and a new customer's first day |
 | `tests/ledger/` | The ledger against a real scratch database |
