@@ -57,7 +57,8 @@
       tags: accounts
     - role: billing
       tags: accounts
-    - shared_software
+    - role: shared_software
+      tags: shared_software
     - backup
     - test_schedule
 

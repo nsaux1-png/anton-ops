@@ -48,7 +48,9 @@ def run(cmd, env=None, as_builder=False):
         cmd = ["runuser", "-u", BUILD_USER, "--", "env"] + [f"{k}={v}" for k, v in sorted((env or {}).items())
                                                            if k in BUILDER_ENV] + cmd
     say("$ " + " ".join(cmd))
-    subprocess.run(cmd, check=True, env=env)
+    # From the build folder: the build user can't enter the admin's own folder (conda's worker processes chdir to
+    # the starting folder, and failed with "Permission denied: /home/papaya/cluster", 2026-11-28).
+    subprocess.run(cmd, check=True, env=env, cwd=(env or {}).get("HOME") if as_builder else None)
 
 
 BUILDER_ENV = ("HOME", "TMPDIR", "CONDA_PKGS_DIRS", "CONDA_OVERRIDE_CUDA", "PIP_NO_CACHE_DIR", "PATH", "LANG")
