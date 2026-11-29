@@ -44,14 +44,8 @@ software:
       cuda: "13.0"
       conda: ["jax=0.12.1", "jaxlib=0.12.1=cuda130*", optax, flax, numpy, scipy, matplotlib, jupyterlab]
       default: true
-    - name: chem                       # 2026.11 itself: built 2026.11.28, replaced the same day (never used)
-      version: "2026.11"
-      description: "replaced by 2026.11.1 (gpu4pyscf couldn't find its solver; no tblite in Python)"
-      python: "3.12"
-      rolling: true
-      default: false
-    - name: chem
-      version: "2026.11.1"
+    - name: chem                       # 2026.11.1: 2026.11 (built 2026-11-28, never used) lacked the cuSOLVER link
+      version: "2026.11.1"               # and tblite-python, and was removed the same day
       description: "Chemistry and materials: PySCF with gpu4pyscf (GPU), xtb, tblite, CREST, DFT-D3/D4, geomeTRIC, Psi4, OpenMM (GPU), PDBFixer, OpenFF, RDKit, Open Babel, ASE, MDAnalysis, mdtraj, pymatgen, phonopy, spglib"
       python: "3.12"
       rolling: true

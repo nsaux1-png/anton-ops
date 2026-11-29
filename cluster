@@ -407,8 +407,9 @@ def software_refresh(args, log):
         if not env.get("rolling"):
             continue
         name = env["name"]
-        if any(e["name"] == name and str(e["version"]) == month for e in entries) or \
-                any(s.name == name and s.version == month for s in stacks):
+        this_month = lambda v: str(v) == month or str(v).startswith(month + ".")   # 2026.11, 2026.11.1...
+        if any(e["name"] == name and this_month(e["version"]) for e in entries) or \
+                any(s.name == name and this_month(s.version) for s in stacks):
             report.append(f"{name}: {month} already built or tried this month")
             continue
         # The spec always comes from the hand-written entry in versions.yml; only the packages are newer.
