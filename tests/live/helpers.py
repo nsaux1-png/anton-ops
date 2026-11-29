@@ -9,8 +9,10 @@ import functools
 import ipaddress
 import json
 import os
+import re
 import shlex
 import subprocess
+import unittest
 import tempfile
 import time
 
@@ -45,13 +47,30 @@ def head():
     return hosts("head")[0]
 
 
+# srun --immediate gives up with one of these when every GPU is busy: customers' jobs, not a fault.
+GPUS_BUSY = re.compile(r"Immediate execution impossible|Unable to allocate resources: Requested nodes are busy")
+
+
 def run(host, command, timeout=120, input=None):
-    """Run a bash command on host, with optional text on its stdin. Returns the CompletedProcess."""
+    """Run a bash command on host, with optional text on its stdin. Returns the CompletedProcess.
+    A job that couldn't start because customers' jobs hold the GPUs makes the calling test skip, saying so
+    (the weekly run then reports a skip, not a failure: 2026-11-28, two tests failed that way)."""
     if _inventory()["_meta"]["hostvars"][host].get("ansible_connection") == "local":
         argv = ["bash", "-c", command]
     else:
         argv = ["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=10", host, command]
-    return subprocess.run(argv, capture_output=True, text=True, timeout=timeout, input=input)
+    r = subprocess.run(argv, capture_output=True, text=True, timeout=timeout, input=input)
+    if r.returncode != 0 and "srun" in command and "--immediate" in command and GPUS_BUSY.search(r.stderr):
+        raise unittest.SkipTest(f"no free GPU (customers' jobs hold them): {r.stderr.strip()[-160:]}")
+    return r
+
+
+def skip_if_waiting_for_gpus(job):
+    """A submitted job that hasn't started: skip the test if it's waiting for GPUs other jobs hold."""
+    reason = run(head(), f"squeue -h -j {job} -o %r").stdout.strip()
+    if reason in ("Resources", "Priority"):
+        run(head(), f"sudo scancel {job}")
+        raise unittest.SkipTest(f"job {job} is waiting for GPUs ({reason}): customers' jobs hold them")
 
 
 def as_customer(command, uid=PRETEND_CUSTOMER_UID):

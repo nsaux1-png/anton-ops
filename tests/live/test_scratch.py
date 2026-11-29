@@ -9,7 +9,7 @@ import uuid
 
 import yaml
 
-from helpers import REPO, head, hosts, run, ssh_login, var, wait_until
+from helpers import REPO, head, hosts, run, skip_if_waiting_for_gpus, ssh_login, var, wait_until
 
 HEAD = head()
 NODES = hosts("gpu_nodes")
@@ -31,7 +31,9 @@ def in_job(user, command, timeout=600):
 def background_job(user, script):
     r = as_user(user, f"sbatch --parsable --job-name=cluster-test --time=10 --gpus=1 --wrap {shlex.quote(script)}")
     job = r.stdout.strip().split(";")[0]
-    if not job or not wait_until(lambda: run(HEAD, f"squeue -h -j {job} -o %T").stdout.strip() == "RUNNING", 120):
+    if not job or not wait_until(lambda: run(HEAD, f"squeue -h -j {job} -o %T").stdout.strip() == "RUNNING", 300):
+        if job:
+            skip_if_waiting_for_gpus(job)
         run(HEAD, f"sudo scancel {job}")
         raise AssertionError(f"background job didn't start: {r.stdout}{r.stderr}")
     return job

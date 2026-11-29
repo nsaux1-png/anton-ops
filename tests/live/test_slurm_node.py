@@ -13,7 +13,7 @@ import unittest
 
 import yaml
 
-from helpers import REPO, head, hosts, run, ssh_login, var, wait_until
+from helpers import REPO, head, hosts, run, skip_if_waiting_for_gpus, ssh_login, var, wait_until
 
 HEAD = head()
 NODES = hosts("gpu_nodes")
@@ -46,9 +46,10 @@ def background_job(user, options, seconds=300):
     """sbatch a sleeping job; returns its id once it runs (or None)."""
     r = as_user(user, f"sbatch --parsable --job-name=cluster-test --time=10 {options} --wrap 'sleep {seconds}'")
     job = r.stdout.strip().split(";")[0] if r.returncode == 0 else None
-    if job and wait_until(lambda: run(HEAD, f"squeue -h -j {job} -o %T").stdout.strip() == "RUNNING", seconds=120):
+    if job and wait_until(lambda: run(HEAD, f"squeue -h -j {job} -o %T").stdout.strip() == "RUNNING", seconds=300):
         return job
     if job:
+        skip_if_waiting_for_gpus(job)
         run(HEAD, f"sudo scancel {job}")
     raise AssertionError(f"background job didn't start: {r.stdout}{r.stderr}")
 

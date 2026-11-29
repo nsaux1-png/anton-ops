@@ -18,7 +18,7 @@ from decimal import Decimal
 
 import yaml
 
-from helpers import REPO, head, run, wait_until
+from helpers import REPO, head, run, skip_if_waiting_for_gpus, wait_until
 
 HEAD = head()
 USER, CODE = "zz03", "c0002"
@@ -58,7 +58,8 @@ def state(job):
 
 
 def wait_running(job):
-    if not wait_until(lambda: state(job) == "RUNNING", seconds=120):
+    if not wait_until(lambda: state(job) == "RUNNING", seconds=300):
+        skip_if_waiting_for_gpus(job)
         raise AssertionError(f"job {job} didn't start: {state(job)} "
                              f"{run(HEAD, f'squeue -h -j {job} -o %r').stdout.strip()}")
 

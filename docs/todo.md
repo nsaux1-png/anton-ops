@@ -47,7 +47,7 @@ In order. Done items move to the "Done" sections below, or are recorded in the o
 8. [x] **2026-11-28, an agent guide** (`docs/agents-guide.md`, at `/cluster/docs/AGENTS.md`, linked as `~/AGENTS.md`): `AGENTS.md` in each home folder and a line in the login message, telling an AI agent how to use the cluster (submit jobs, where to install, no internet in jobs, what costs credits).
 9. [x] **2026-11-28, statements and usage say their times are UTC.**
 10. [ ] **Things the system promises but doesn't do yet** (found 2026-11-28):
-    - **Weekly tests that cope with customers' jobs:** two GPU tests failed on 2026-11-28 because `nj95`'s arrays held the GPUs. New tests skip, saying so, when GPUs are busy; the older ones should too, and the weekly result should show the skips.
+    - [x] **2026-11-28: weekly tests cope with customers' jobs:** a test whose job can't get a GPU (customers' jobs hold them) skips, saying so, instead of failing (`tests/live/helpers.py`); the weekly mail lists the skips.
     - [x] **2026-11-28: Slurm drains a node with a broken GPU** (`cluster-node-check`, SOP-155): a missing GPU, one fallen off the bus, or `/scratch` without its quotas.
     - **Files deleted 30 days after the balance goes negative, with warnings first** is in the proposed terms, but nothing does it. Build it (with the email warnings) or take it out of the terms.
     - **OS updates on anton**, and a drain step for `./cluster upgrade` (SOP-201 covers only the compute nodes, and only while idle).
