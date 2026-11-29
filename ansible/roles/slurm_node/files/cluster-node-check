@@ -1,0 +1,41 @@
+#!/bin/bash
+# Slurm's HealthCheckProgram on GPU nodes (SOP-155): stop new jobs landing on a node that's broken in a way
+# customers would pay for. slurmd runs it as root every HealthCheckInterval. On a problem it drains the node,
+# with the reason, so running jobs finish and nothing new starts; an admin looks and resumes it.
+#   - fewer GPUs than the node should have (config: /etc/cluster/node-check.conf, GPUS=)
+#   - a GPU has fallen off the bus since boot (the kernel log)
+#   - /scratch isn't mounted with its quotas
+# Only clear faults: a job's own GPU errors (most NVIDIA Xid codes) aren't the node's fault.
+# --check: say what it would do, change nothing (the live tests use it).
+set -u
+CONF=/etc/cluster/node-check.conf
+NODE=$(hostname -s)
+CHECK_ONLY=no
+[ "${1:-}" = "--check" ] && CHECK_ONLY=yes
+GPUS=0
+# shellcheck source=/dev/null
+. "$CONF" 2>/dev/null
+problems=()
+found=$(timeout 60 nvidia-smi -L 2>/dev/null | grep -c '^GPU ')
+if [ "$found" -lt "$GPUS" ]; then
+    problems+=("only $found of $GPUS GPUs")
+fi
+if journalctl -k -b -q --no-pager 2>/dev/null | grep -q "fallen off the bus"; then
+    problems+=("a GPU fell off the bus")
+fi
+opts=$(findmnt -n -o OPTIONS /scratch 2>/dev/null)
+if [[ "$opts" != *usrquota* || "$opts" != *prjquota* ]]; then
+    problems+=("/scratch not mounted with quotas")
+fi
+if [ ${#problems[@]} -eq 0 ]; then
+    [ "$CHECK_ONLY" = yes ] && echo "OK: $found GPUs, scratch with quotas"
+    exit 0
+fi
+reason="cluster-node-check: $(IFS=';'; echo "${problems[*]}")"
+if [ "$CHECK_ONLY" = yes ]; then
+    echo "WOULD DRAIN: $reason"
+    exit 1
+fi
+logger -t cluster-node-check "draining $NODE: $reason"
+scontrol update nodename="$NODE" state=drain reason="$reason"
+exit 0

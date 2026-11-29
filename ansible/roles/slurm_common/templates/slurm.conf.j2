@@ -34,6 +34,11 @@ SelectType=select/cons_tres
 SelectTypeParameters=CR_Core_Memory
 GresTypes=gpu
 JobSubmitPlugins=lua
+# GPU nodes check themselves every 5 minutes and drain if a GPU is missing or fell off the bus, so customers
+# never pay for a broken node (ansible/roles/slurm_node, SOP-155).
+HealthCheckProgram=/usr/local/sbin/cluster-node-check
+HealthCheckInterval=300
+HealthCheckNodeState=ANY
 # Job emails go only to each user's own address (ansible/roles/mail, SOP-172).
 MailProg=/usr/local/sbin/cluster-slurm-mail
 EnforcePartLimits=ALL

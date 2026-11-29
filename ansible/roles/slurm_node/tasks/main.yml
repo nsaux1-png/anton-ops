@@ -97,6 +97,25 @@
     state: present
   notify: Restart Slurm daemons
 
+- name: The node health check's settings
+  ansible.builtin.copy:
+    dest: /etc/cluster/node-check.conf
+    content: |
+      # Managed by Ansible (ansible/roles/slurm_node), SOP-155. From config/nodes.yml.
+      GPUS={{ gpu_count | default(0) }}
+    owner: root
+    group: root
+    mode: "0644"
+
+# Run by slurmd (HealthCheckProgram in slurm.conf): drains the node if a GPU is missing or fell off the bus.
+- name: The node health check
+  ansible.builtin.copy:
+    src: cluster-node-check
+    dest: /usr/local/sbin/cluster-node-check
+    owner: root
+    group: root
+    mode: "0755"
+
 # Changing this file while jobs run can disturb them (job_container.conf(5)), so a change waits for the node to
 # be drained and idle. CloneNSScript and CloneNSEpilog set and clear each job's scratch limit (role scratch).
 - name: What job_container.conf should say

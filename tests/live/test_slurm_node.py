@@ -72,6 +72,27 @@ class Slurmd(unittest.TestCase):
                 self.assertEqual(run(node, "systemctl is-active slurmd").stdout.strip(), "active")
                 self.assertEqual(run(node, "systemctl is-enabled slurmd").stdout.strip(), "enabled")
 
+    def test_the_node_health_check_runs_and_finds_nothing_wrong(self):
+        # Slurm runs it every 5 minutes and drains the node on a missing GPU (SOP-155). Run here as slurmd
+        # would see the machine (the host's mount namespace: an SSH session has its own).
+        out = run(HEAD, "scontrol show config").stdout
+        self.assertRegex(out, r"HealthCheckProgram\s*=\s*/usr/local/sbin/cluster-node-check")
+        for node in NODES:
+            with self.subTest(node=node):
+                r = run(node, "sudo nsenter -t 1 -m /usr/local/sbin/cluster-node-check --check")
+                self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+                self.assertIn(f"OK: {var(node, 'gpu_count')} GPUs", r.stdout)
+
+    def test_the_node_health_check_would_drain_a_node_missing_a_gpu(self):
+        for node in NODES:
+            with self.subTest(node=node):
+                r = run(node, "sudo nsenter -t 1 -m bash -c 'cp /etc/cluster/node-check.conf /tmp/nc.conf; "
+                              "echo GPUS=99 > /tmp/nc.conf; sed s,/etc/cluster/node-check.conf,/tmp/nc.conf, "
+                              "/usr/local/sbin/cluster-node-check > /tmp/nc.sh; bash /tmp/nc.sh --check; "
+                              "rc=$?; rm -f /tmp/nc.conf /tmp/nc.sh; exit $rc'")
+                self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+                self.assertIn("WOULD DRAIN: cluster-node-check: only", r.stdout)
+
     def test_node_is_up_with_all_its_gpus(self):
         usable = {"idle", "mixed", "allocated"}
         for node in NODES:
