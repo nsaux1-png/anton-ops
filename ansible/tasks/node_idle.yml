@@ -1,0 +1,30 @@
+# Stop unless this compute node is drained and has no jobs: for changes that would disturb running jobs
+# (remounting /scratch, changing job_container.conf). Include with `why` set to what needs it. SOP-132.
+- name: Jobs on {{ inventory_hostname }} now
+  ansible.builtin.command: squeue -h -w {{ inventory_hostname }} -o "%i %u"
+  delegate_to: "{{ groups['head'][0] }}"
+  become: false
+  changed_when: false
+  check_mode: false     # it only reads, and the preview must stop here too
+  register: node_jobs
+
+- name: Slurm state of {{ inventory_hostname }}
+  ansible.builtin.command: sinfo -h -n {{ inventory_hostname }} -o %T
+  delegate_to: "{{ groups['head'][0] }}"
+  become: false
+  changed_when: false
+  check_mode: false     # it only reads
+  register: node_state
+
+- name: Stop unless {{ inventory_hostname }} is drained and idle
+  ansible.builtin.assert:
+    that:
+      - node_jobs.stdout | trim == ''
+      - node_state.stdout is search('drain')
+    fail_msg: >-
+      {{ why }} would disturb running jobs, so it needs {{ inventory_hostname }} drained and idle (SOP-132).
+      Now: state {{ node_state.stdout | trim }}, jobs: {{ (node_jobs.stdout | trim) or 'none' }}.
+      Drain it (new jobs wait, running ones finish):
+      sudo scontrol update nodename={{ inventory_hostname }} state=drain reason="maintenance: {{ why }}";
+      wait until `squeue -w {{ inventory_hostname }}` is empty; apply again;
+      then sudo scontrol update nodename={{ inventory_hostname }} state=resume.

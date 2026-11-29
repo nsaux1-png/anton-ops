@@ -1,0 +1,81 @@
+#!/bin/bash
+# Each job's scratch limit on a GPU node (SOP-132): about GIB_PER_GPU GiB of /scratch per GPU the job holds.
+# Managed by Ansible (ansible/roles/scratch). Installed twice, and Slurm's namespace/tmpfs plugin runs it as root
+# (job_container.conf):
+#   cluster-scratch-job-start   CloneNSScript: after the job's private folder is made, before its programs start.
+#                               Puts the folder in an XFS project of its own, with a random ID, limited to
+#                               GIB_PER_GPU x the job's GPUs.
+#   cluster-scratch-job-end     CloneNSEpilog: just before the folder is removed. Clears that project's limit.
+#
+# The project limit is fairness between jobs. The boundary between customers is each user's own XFS user
+# quota on /scratch, set by Ansible: a file's owner can change its project ID, but never its owner.
+#
+# It never stops a job: if something goes wrong it says so in the journal (tag cluster-scratch) and exits 0,
+# and the user quota still holds. ./cluster test --live -k test_scratch checks it works.
+set -u
+TAG=cluster-scratch
+CONF=/etc/cluster/scratch.conf
+STATE=/run/cluster-scratch
+BASE=/scratch/slurm
+
+say() { logger -t "$TAG" -- "$*"; }
+
+JOB=${SLURM_JOB_ID:-${SLURM_JOBID:-}}
+if ! [[ "$JOB" =~ ^[0-9]+$ ]]; then
+    say "no job ID in the environment ($(env | grep -o '^SLURM[A-Z_]*' | tr '\n' ' ')); nothing done"
+    exit 0
+fi
+DIR="$BASE/$JOB/.$JOB"
+
+start() {
+    # shellcheck source=/dev/null
+    . "$CONF" 2>/dev/null
+    if ! [[ "${GIB_PER_GPU:-}" =~ ^[0-9]+$ ]]; then
+        say "job $JOB: GIB_PER_GPU missing from $CONF; no job limit (the user quota still holds)"
+        return
+    fi
+    if [ ! -d "$DIR" ]; then
+        say "job $JOB: no folder $DIR; no job limit"
+        return
+    fi
+    local tres gpus
+    tres=$(scontrol show job "$JOB" -o 2>/dev/null | grep -o 'TRES=[^ ]*' | head -1)
+    gpus=$(grep -o 'gres/gpu=[0-9]*' <<<"$tres" | head -1 | cut -d= -f2)
+    if ! [[ "${gpus:-}" =~ ^[1-9][0-9]*$ ]]; then
+        say "job $JOB: can't tell how many GPUs it holds ('$tres'); no job limit (the user quota still holds)"
+        return
+    fi
+    # A random project ID, not the job ID: job IDs are easy to guess, and a user could otherwise put their files
+    # in another job's project to fill its limit. 1..2^31-1, and not one in use.
+    local id i
+    for i in 1 2 3 4 5; do
+        id=$(( ($(od -An -N4 -tu4 /dev/urandom) % 2147483646) + 1 ))
+        if ! grep -qx "$id" "$STATE"/* 2>/dev/null; then break; fi
+    done
+    install -d -m 0700 "$STATE"
+    echo "$id" > "$STATE/$JOB"
+    chmod 0600 "$STATE/$JOB"
+    if xfs_quota -x -c "project -s -p $DIR $id" /scratch >/dev/null 2>&1 \
+        && xfs_quota -x -c "limit -p bhard=$(( GIB_PER_GPU * gpus ))g $id" /scratch; then
+        say "job $JOB: $DIR limited to $(( GIB_PER_GPU * gpus )) GiB ($gpus GPU(s)), project $id"
+    else
+        say "job $JOB: setting the project limit failed; the user quota still holds"
+    fi
+}
+
+end() {
+    [ -f "$STATE/$JOB" ] || return
+    local id
+    id=$(cat "$STATE/$JOB")
+    if [[ "$id" =~ ^[0-9]+$ ]]; then
+        xfs_quota -x -c "limit -p bsoft=0 bhard=0 $id" /scratch || say "job $JOB: clearing project $id failed"
+    fi
+    rm -f "$STATE/$JOB"
+}
+
+case "$(basename "$0")" in
+    cluster-scratch-job-start) start ;;
+    cluster-scratch-job-end) end ;;
+    *) echo "run as cluster-scratch-job-start or cluster-scratch-job-end (job_container.conf)" >&2; exit 2 ;;
+esac
+exit 0

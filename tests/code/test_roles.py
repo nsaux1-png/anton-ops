@@ -28,6 +28,9 @@ WAITS = {"ansible.builtin.wait_for", "wait_for"}
 REAL_RUN_ONLY = {
     ("billing", "Ledger tables"): "follows the billing code the preview shows; only adds missing tables",
     ("billing", "Prices and Slurm credit limits"): "follows the config the preview shows; the hourly run repeats it",
+    ("scratch", "Mount /scratch again with quotas, with slurmd stopped"):
+        "stops slurmd and remounts: never in a preview; the preview shows the fstab change and stops at the "
+        "drained-and-idle check first",
     ("nvidia_driver", "Reboot to load the driver (only where nvidia_driver_auto_reboot is true)"):
         "a reboot is never previewed; off by default (ops log 2026-10-19-step2-gpu-driver)",
 }

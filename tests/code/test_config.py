@@ -238,6 +238,26 @@ class Names(unittest.TestCase):
             self.assertGreater(int(code[1:]), cfg.TEST_CUSTOMER_MAX)
 
 
+class ScratchLimits(unittest.TestCase):
+    def test_each_users_scratch_limit_is_their_gpus_worth(self):
+        accounts = {"customers": [{"code": "c4821", "max_gpus": 3}, {"code": "c5000", "max_gpus": None}],
+                    "users": [{"name": "kx47", "customer": "c4821", "max_gpus": 6},     # the company's 3 wins
+                              {"name": "bt82", "customer": "c4821", "max_gpus": 1},
+                              {"name": "qr12", "customer": "c5000", "max_gpus": 40},    # more than the node has
+                              {"name": "ab12", "customer": "c5000", "max_gpus": 0}]}
+        self.assertEqual(cfg.scratch_limits(accounts, 350, 10),
+                         {"kx47": 1050, "bt82": 350, "qr12": 3500, "ab12": 1})       # 0 GPUs: 1 GiB, never "no limit"
+
+    def test_the_real_config_gives_every_user_a_limit_within_the_disk(self):
+        import yaml
+        with open(os.path.join(cfg.REPO, "config", "nodes.yml")) as f:
+            node = yaml.safe_load(f)["all"]["children"]["compute"]["children"]["gpu_nodes"]["hosts"]["douglas1"]
+        limits = cfg.scratch_limits(cfg.accounts(cfg.load(), cfg.load_uids()), node["scratch_gib_per_gpu"], node["gpu_count"])
+        disk_gib = node["slurm_tmp_disk_mb"] * 10**6 / 2**30
+        self.assertLessEqual(node["scratch_gib_per_gpu"] * node["gpu_count"], disk_gib)
+        self.assertTrue(all(0 < g <= disk_gib for g in limits.values()), limits)
+
+
 class TextEdits(unittest.TestCase):
     def test_add_user_keeps_comments_and_other_users(self):
         out = cfg.add_user_text(SAMPLE, "c4821", "bt82", {"name": "Bob Smith", "email": "bob@acme.example", "ssh_keys": [OTHER]})

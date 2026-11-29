@@ -19,6 +19,9 @@ NEW_KEY = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIF9tLBvciwMTpraGT3H7pO85jVbd8W8G2
 # Stand-in for ansible-playbook: a check run reports 1 change until a real run has happened.
 FAKE_PLAYBOOK = """#!/bin/bash
 echo "ansible-playbook $*" >> "$FAKE_CALLS"
+echo "$(pwd) $(md5sum < site.yml | cut -c1-12)" >> "$FAKE_CALLS.where"
+# FAKE_EDIT_REPO: an admin editing a role while the run goes on (the first call is the preview)
+if [[ -n "${FAKE_EDIT_REPO:-}" ]]; then echo "# edited during the run" >> "$FAKE_EDIT_REPO/ansible/site.yml"; fi
 if [[ " $* " == *" --check "* ]]; then
   if [[ -f "$FAKE_STATE" ]]; then c=0; else c=1; fi
 else

@@ -97,14 +97,36 @@
     state: present
   notify: Restart Slurm daemons
 
-# Changing this file while jobs run can disturb them (job_container.conf(5)): apply it with the node idle.
-- name: job_container.conf (each job's private /tmp on /scratch, and its own /dev/shm)
-  ansible.builtin.copy:
-    dest: /etc/slurm/job_container.conf
-    content: |
+# Changing this file while jobs run can disturb them (job_container.conf(5)), so a change waits for the node to
+# be drained and idle. CloneNSScript and CloneNSEpilog set and clear each job's scratch limit (role scratch).
+- name: What job_container.conf should say
+  ansible.builtin.set_fact:
+    job_container_conf: |
       # Managed by Ansible (ansible/roles/slurm_node), SOP-132.
       AutoBasePath=true
       BasePath=/scratch/slurm
+      CloneNSScript=/usr/local/sbin/cluster-scratch-job-start
+      CloneNSScript_Wait=30
+      CloneNSEpilog=/usr/local/sbin/cluster-scratch-job-end
+      CloneNSEpilog_Wait=30
+
+- name: What job_container.conf says now
+  ansible.builtin.slurp:
+    src: /etc/slurm/job_container.conf
+  register: job_container_now
+  failed_when: false
+  check_mode: false     # it only reads
+
+- name: Changing job_container.conf needs the node drained and idle
+  ansible.builtin.include_tasks: "{{ playbook_dir }}/tasks/node_idle.yml"
+  vars:
+    why: changing job_container.conf
+  when: job_container_now.content is defined and (job_container_now.content | b64decode) != job_container_conf
+
+- name: job_container.conf (each job's private /tmp on /scratch, its own /dev/shm, and its scratch limit)
+  ansible.builtin.copy:
+    dest: /etc/slurm/job_container.conf
+    content: "{{ job_container_conf }}"
     owner: root
     group: root
     mode: "0644"

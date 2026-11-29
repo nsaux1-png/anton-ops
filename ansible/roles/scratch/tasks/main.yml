@@ -1,6 +1,9 @@
 # Fast local scratch on compute nodes (SOP-132): the node's own NVMe (scratch_device in config/nodes.yml),
-# formatted once and mounted at /scratch. Each job's private /tmp lives there (Slurm's namespace/linux
+# formatted once and mounted at /scratch. Each job's private /tmp lives there (Slurm's namespace/tmpfs
 # plugin, set up by slurm_node) and is deleted when the job ends.
+# Limits (XFS quotas): each user may use scratch_gib_per_gpu GiB per GPU they can hold at once (a user quota:
+# the boundary between customers), and each job the same per GPU it holds (a project quota, set by
+# cluster-scratch-job when the job starts: fairness between one user's own jobs).
 - name: The node has its scratch disk
   ansible.builtin.stat:
     path: "{{ scratch_device }}"
@@ -25,7 +28,7 @@
     path: /scratch
     src: "{{ scratch_device }}"
     fstype: xfs
-    opts: defaults,noatime,nofail,x-systemd.device-timeout=30s
+    opts: defaults,noatime,nofail,x-systemd.device-timeout=30s,uquota,pquota
     state: present
   register: scratch_fstab
 
@@ -47,3 +50,81 @@
     group: root
     mode: "0755"
   when: not (ansible_check_mode and scratch_fs is changed)
+
+# Quota options only take effect on a fresh mount, never a remount, and slurmd holds the jobs' base folder
+# open: so /scratch is unmounted and mounted again with slurmd stopped, which needs the node drained and idle.
+- name: The options /scratch is mounted with now
+  ansible.builtin.command: findmnt -n -o OPTIONS /scratch
+  register: scratch_options
+  changed_when: false
+  check_mode: false     # it only reads
+  failed_when: false
+
+- name: Does /scratch need mounting again, with quotas?
+  ansible.builtin.set_fact:
+    scratch_remount: "{{ scratch_options.rc == 0 and not ('usrquota' in scratch_options.stdout
+                         and 'prjquota' in scratch_options.stdout) }}"
+
+- name: Remounting /scratch needs the node drained and idle
+  ansible.builtin.include_tasks: "{{ playbook_dir }}/tasks/node_idle.yml"
+  vars:
+    why: turning on /scratch quotas
+  when: scratch_remount
+
+- name: Mount /scratch again with quotas, with slurmd stopped
+  when: scratch_remount and not ansible_check_mode
+  block:
+    - name: Stop slurmd (it holds the jobs' base folder on /scratch)
+      ansible.builtin.systemd:
+        name: slurmd
+        state: stopped
+    - name: Mount /scratch again (unmount, then mount with the fstab options)
+      ansible.builtin.systemd:
+        name: scratch.mount
+        state: restarted
+        daemon_reload: true
+    - name: Start slurmd
+      ansible.builtin.systemd:
+        name: slurmd
+        state: started
+
+- name: Folder for scratch settings
+  ansible.builtin.file:
+    path: /etc/cluster
+    state: directory
+    owner: root
+    group: root
+    mode: "0755"
+
+- name: Scratch settings for cluster-scratch-job
+  ansible.builtin.copy:
+    dest: /etc/cluster/scratch.conf
+    content: |
+      # Managed by Ansible (ansible/roles/scratch), SOP-132. From config/nodes.yml scratch_gib_per_gpu.
+      GIB_PER_GPU={{ scratch_gib_per_gpu }}
+    owner: root
+    group: root
+    mode: "0644"
+
+# Run by Slurm as root when each job starts and ends (job_container.conf, role slurm_node).
+- name: Each job's scratch limit (cluster-scratch-job-start and -end)
+  ansible.builtin.copy:
+    src: cluster-scratch-job
+    dest: "/usr/local/sbin/{{ item }}"
+    owner: root
+    group: root
+    mode: "0755"
+  loop: [cluster-scratch-job-start, cluster-scratch-job-end]
+
+# Every user, active or not (a suspended user's limit stays, so it's right if they come back).
+- name: Each user's limit on /scratch (their GPUs x scratch_gib_per_gpu)
+  community.general.xfs_quota:
+    type: user
+    name: "{{ item.key }}"
+    bhard: "{{ item.value }}g"
+    mountpoint: /scratch
+    state: present
+  loop: "{{ accounts | cluster_scratch_limits(scratch_gib_per_gpu, gpu_count) | dict2items }}"
+  loop_control:
+    label: "{{ item.key }}: {{ item.value }} GiB"
+  when: not (ansible_check_mode and scratch_remount)

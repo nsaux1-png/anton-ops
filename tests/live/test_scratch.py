@@ -1,15 +1,22 @@
 """SOP-132: each job's private /tmp on the node's scratch disk, and its own /dev/shm. Run as two test users of
 different customers, at the same time, the way two customers' jobs would share a node."""
 
+import os
+import re
 import shlex
 import unittest
 import uuid
 
-from helpers import head, hosts, run, ssh_login, var, wait_until
+import yaml
+
+from helpers import REPO, head, hosts, run, ssh_login, var, wait_until
 
 HEAD = head()
 NODES = hosts("gpu_nodes")
 A, B = "zz01", "zz03"            # customers c0001 and c0002
+ONE_GPU = "zz02"                 # c0001, limited to 1 GPU: its scratch limit is one GPU's worth
+with open(os.path.join(REPO, "config", "customers.yml")) as f:
+    CONFIG = yaml.safe_load(f)
 
 
 def as_user(user, command, timeout=600):
@@ -89,6 +96,119 @@ class PrivateTmp(unittest.TestCase):
             self.assertEqual(r.returncode, 0, r.stderr)
             during = int(r.stdout.split()[-1])
             self.assertLess(during - before, 500_000, "2 GB in a job's /tmp grew the system disk")   # KB
+
+
+def gib_per_gpu(node):
+    return int(var(node, "scratch_gib_per_gpu"))
+
+
+def user_limit_gib(user, node):
+    """Worked out here from the config, not by the code that sets it: GiB per GPU x the GPUs the user can
+    hold at once (their limit, their company's if lower, at most the node's)."""
+    for c in CONFIG["customers"].values():
+        if user in (c.get("users") or {}):
+            gpus = [c["users"][user].get("max_gpus", CONFIG["defaults"]["max_gpus"]), int(var(node, "gpu_count"))]
+            if c.get("max_gpus") is not None:
+                gpus.append(c["max_gpus"])
+            return gib_per_gpu(node) * min(gpus) if min(gpus) > 0 else 1
+    raise KeyError(user)
+
+
+def in_job_or_skip(test, user, command, gpus=1, timeout=900):
+    r = as_user(user, f"srun --immediate=300 --job-name=cluster-test --time=10 --gpus={gpus} "
+                      f"bash -c {shlex.quote(command)}", timeout=timeout)
+    if r.returncode != 0 and re.search(r"Unable to allocate resources|Requested nodes are busy|"
+                                       r"Resources|Immediate execution impossible", r.stderr):
+        test.skipTest(f"no free GPU for {user} within 5 minutes (customers' jobs): {r.stderr.strip()[-200:]}")
+    return r
+
+
+class Limits(unittest.TestCase):
+    def test_quotas_are_on_and_enforced(self):
+        for node in NODES:
+            with self.subTest(node=node):
+                options = run(node, "findmnt -n -o OPTIONS /scratch").stdout
+                self.assertIn("usrquota", options)
+                self.assertIn("prjquota", options)
+                state = run(node, "sudo xfs_quota -x -c state /scratch").stdout
+                for kind in ("User", "Project"):
+                    block = state.split(f"{kind} quota state")[1].split("quota state")[0]
+                    self.assertRegex(block, r"Accounting: ON")
+                    self.assertRegex(block, r"Enforcement: ON")
+
+    def test_every_users_limit_is_their_gpus_worth(self):
+        for node in NODES:
+            report = run(node, "sudo xfs_quota -x -c 'report -u -b -N' /scratch").stdout
+            hard = {line.split()[0]: int(line.split()[3]) for line in report.splitlines() if len(line.split()) >= 4
+                    and line.split()[3].isdigit()}
+            for c in CONFIG["customers"].values():
+                for user in c.get("users") or {}:
+                    with self.subTest(node=node, user=user):
+                        self.assertEqual(hard.get(user), user_limit_gib(user, node) * 1024 * 1024)   # KiB
+
+    def test_a_jobs_tmp_is_limited_to_its_gpus_worth(self):
+        node = NODES[0]
+        for user, gpus in ((ONE_GPU, 1), (A, 2)):
+            with self.subTest(user=user, gpus=gpus):
+                r = in_job_or_skip(self, user, "df -BG --output=size /tmp | tail -1", gpus=gpus)
+                self.assertEqual(r.returncode, 0, r.stderr)
+                self.assertEqual(r.stdout.split()[-1], f"{gib_per_gpu(node) * gpus}G")
+
+    def test_filling_a_job_past_its_limit_fails_and_another_customers_job_still_writes(self):
+        node = NODES[0]
+        limit = gib_per_gpu(node)
+        tag = uuid.uuid4().hex[:8]
+        # The report goes in the job's own /tmp, which the node shows under /scratch/slurm/<job>/.<job>/_tmp.
+        script = (f"{{ fallocate -l {limit - 2}G /tmp/fill && echo FILLED-{tag}; "
+                  f"fallocate -l 4G /tmp/more 2>&1; echo DONE-{tag}; }} > /tmp/report-{tag} 2>&1; sleep 90")
+        job = None
+        try:
+            r = as_user(ONE_GPU, f"sbatch --parsable --job-name=cluster-test --time=10 --gpus=1 "
+                                 f"--output=/dev/null --wrap {shlex.quote(script)}")
+            job = r.stdout.strip().split(";")[0]
+            if not wait_until(lambda: run(HEAD, f"squeue -h -j {job} -o %T").stdout.strip() == "RUNNING", 300):
+                self.skipTest("no free GPU within 5 minutes (customers' jobs)")
+            out = lambda: run(node, f"sudo cat /scratch/slurm/{job}/.{job}/_tmp/report-{tag}").stdout
+            self.assertTrue(wait_until(lambda: f"DONE-{tag}" in out(), 120), out())
+            self.assertIn(f"FILLED-{tag}", out())
+            self.assertIn("Disk quota exceeded", out())
+            other = in_job_or_skip(self, B, "fallocate -l 2G /tmp/x && echo WROTE")
+            self.assertIn("WROTE", other.stdout, other.stderr)
+        finally:
+            if job:
+                run(HEAD, f"sudo scancel {job}")
+
+    def test_changing_the_folders_project_still_meets_the_user_quota(self):
+        # A file's owner may change its project ID (the escape from the job's limit). The user quota holds:
+        # zz02 can hold 1 GPU, so it may use one GPU's worth in all.
+        node = NODES[0]
+        over = user_limit_gib(ONE_GPU, node) + 2
+        r = in_job_or_skip(self, ONE_GPU, "chattr -p 0 /tmp 2>&1 || xfs_io -c 'chproj 0' /tmp 2>&1; lsattr -pd /tmp; "
+                                          f"fallocate -l {over}G /tmp/big 2>&1; echo END")
+        self.assertIn("END", r.stdout, r.stderr)
+        self.assertIn("Disk quota exceeded", r.stdout)
+
+    def test_the_jobs_limit_is_set_by_its_hook_and_cleared_when_it_ends(self):
+        node = NODES[0]
+        r = in_job_or_skip(self, ONE_GPU, "echo JOB=$SLURM_JOB_ID")
+        job = re.search(r"JOB=(\d+)", r.stdout).group(1)
+        log = run(node, f"sudo journalctl -t cluster-scratch --since -30min --no-pager -o cat").stdout
+        line = re.search(rf"job {job}: \S+ limited to (\d+) GiB \(1 GPU\(s\)\), project (\d+)", log)
+        self.assertIsNotNone(line, f"no limit logged for job {job}: {log[-500:]}")
+        self.assertEqual(int(line.group(1)), gib_per_gpu(node))
+        project = line.group(2)
+        self.assertNotEqual(project, job, "the project ID must not be the (guessable) job ID")
+        gone = lambda: run(node, f"sudo test -e /run/cluster-scratch/{job}").returncode != 0
+        self.assertTrue(wait_until(gone, 60), "the job's record wasn't removed when it ended")
+        report = run(node, "sudo xfs_quota -x -c 'report -p -b -N' /scratch").stdout
+        limits = {l.split()[0].lstrip("#"): l.split()[3] for l in report.splitlines() if len(l.split()) >= 4}
+        self.assertIn(limits.get(project, "0"), ("0", None), "the job's project limit wasn't cleared")
+
+    def test_the_hook_reports_no_problems(self):
+        for node in NODES:
+            log = run(node, "sudo journalctl -t cluster-scratch --since -1day --no-pager -o cat").stdout
+            bad = [l for l in log.splitlines() if re.search(r"failed|no job limit|nothing done", l)]
+            self.assertEqual(bad, [])
 
 
 class AdoptedLogins(unittest.TestCase):

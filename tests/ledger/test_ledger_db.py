@@ -261,5 +261,43 @@ class Prices(unittest.TestCase):
         self.assertEqual(len(self.l.price_history(C)), 2)
 
 
+class UserPrices(unittest.TestCase):
+    """A user's own price list lives in price_history under "<customer>/<user>" (SOP-161)."""
+
+    def setUp(self):
+        self.l = fresh()
+        self.addCleanup(self.l.close)
+        self.company = {"gpu_hour": {"rtx5070ti": 500_000}, "cpu_core_hour": 20_000, "storage_gb_month": 50_000}
+        self.own = dict(self.company, gpu_hour={"rtx5070ti": 700_000})
+
+    def test_a_users_list_at_the_job_start_boundary(self):
+        self.l.record_prices(C, self.company, T0)
+        self.l.record_prices(self.l.user_key(C, "kx47"), self.own, T0 + HOUR)
+        self.assertEqual(self.l.user_prices_at(C, "kx47", T0 + HOUR), self.own)       # from that moment on
+        self.assertEqual(self.l.user_prices_at(C, "kx47", T0 + 2 * HOUR), self.own)
+
+    def test_before_a_users_first_row_the_companys_list(self):
+        self.l.record_prices(C, self.company, T0)
+        self.l.record_prices(self.l.user_key(C, "kx47"), self.own, T0 + HOUR)
+        self.assertEqual(self.l.user_prices_at(C, "kx47", T0 + HOUR / 2), self.company)
+        self.assertEqual(self.l.user_prices_at(C, "nobody", T0 + 2 * HOUR), self.company)
+        self.assertEqual(self.l.user_price_history(C, "nobody"), self.l.price_history(C))
+
+    def test_a_customers_history_and_a_users_never_mix(self):
+        self.l.record_prices(C, self.company, T0)
+        self.l.record_prices(self.l.user_key(C, "kx47"), self.own, T0 + HOUR)
+        self.assertEqual([p for _, p in self.l.price_history(C)], [self.company])
+        self.assertEqual([p for _, p in self.l.user_price_history(C, "kx47")], [self.own])
+
+    def test_record_prices_only_adds_a_change_for_each_list(self):
+        key = self.l.user_key(C, "kx47")
+        self.assertTrue(self.l.record_prices(C, self.company, T0))
+        self.assertTrue(self.l.record_prices(key, self.company, T0))       # a list of its own, even if equal
+        self.assertFalse(self.l.record_prices(key, self.company, T0 + HOUR))
+        self.assertTrue(self.l.record_prices(key, self.own, T0 + 2 * HOUR))
+        self.assertEqual(len(self.l.price_history(key)), 2)
+        self.assertEqual(len(self.l.price_history(C)), 1)
+
+
 if __name__ == "__main__":
     unittest.main()

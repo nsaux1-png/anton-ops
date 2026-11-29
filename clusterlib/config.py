@@ -587,6 +587,19 @@ def find_user(config, username):
     raise ConfigError(f"user {username} isn't in customers.yml")
 
 
+def scratch_limits(accounts_, gib_per_gpu, node_gpus):
+    """{username: GiB} for each user's XFS user quota on a GPU node's /scratch (SOP-132): gib_per_gpu for
+    each GPU they can hold at once there, which is their own GPU limit, their company's if lower, and never
+    more than the node has. This is the boundary between customers; each job's own share is a project limit."""
+    company = {c["code"]: c.get("max_gpus") for c in accounts_["customers"]}
+    out = {}
+    for u in accounts_["users"]:
+        gpus = min(g for g in (u["max_gpus"], company.get(u["customer"]), node_gpus) if g is not None)
+        # 0 GPUs gets 1 GiB, not 0: an XFS limit of 0 means no limit at all.
+        out[u["name"]] = gib_per_gpu * gpus if gpus > 0 else 1
+    return out
+
+
 def quota_spec(accounts_, mount="/raiddrive", base="/raiddrive/cluster"):
     """What ansible/roles/customer_storage/files/cluster-quota needs: each customer's group ID, limit
     and folders (its project folder and its users' home folders)."""

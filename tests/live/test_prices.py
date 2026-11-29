@@ -90,6 +90,14 @@ class WhatEachPersonSees(unittest.TestCase):
         for entry in prices_seen_by(OWN):
             self.assertNotEqual(entry["prices"]["gpu_hour"][MODEL], gpu_hour(PLAIN), entry)
 
+    def test_the_managers_usage_view_shows_colleagues_costs_but_not_their_price(self):
+        # They pay the bill, so they see what each job cost; the price itself stays the person's own.
+        rows = json.loads(as_user(PLAIN, "/usr/local/bin/myusage --json").stdout)
+        for r in rows:
+            with self.subTest(job=r["job_id"], user=r["username"]):
+                self.assertIn("charged", r)
+                self.assertEqual("unit_hour_price" in r, r["username"] == PLAIN)
+
     def test_storage_is_the_companys_one_price_for_everyone(self):
         want = micro(default_prices()["storage_gb_month"])
         self.assertEqual(prices_seen_by(OWN)[-1]["prices"]["storage_gb_month"], want)

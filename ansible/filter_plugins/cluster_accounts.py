@@ -3,6 +3,7 @@
   cluster_accounts(customers, uids)  customers and users with defaults applied and IDs attached;
                                      test users' public keys are read from their key files
   cluster_quota_spec(accounts)       input for the cluster-quota script (SOP-141)
+  cluster_scratch_limits(accounts, gib_per_gpu, node_gpus)   each user's /scratch limit on a GPU node (SOP-132)
 """
 
 import os
@@ -26,6 +27,11 @@ def cluster_quota_spec(accounts):
     return cfg.quota_spec(accounts)
 
 
+def cluster_scratch_limits(accounts, gib_per_gpu, node_gpus):
+    return cfg.scratch_limits(accounts, int(gib_per_gpu), int(node_gpus))
+
+
 class FilterModule:
     def filters(self):
-        return {"cluster_accounts": cluster_accounts, "cluster_quota_spec": cluster_quota_spec}
+        return {"cluster_accounts": cluster_accounts, "cluster_quota_spec": cluster_quota_spec,
+                "cluster_scratch_limits": cluster_scratch_limits}

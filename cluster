@@ -105,9 +105,9 @@ class RunLog:
                                    " ".join(self.argv), os.path.basename(self.path)]) + "\n")
 
 
-def ansible_env():
+def ansible_env(ansible_dir=ANSIBLE_DIR):
     env = dict(os.environ)
-    env["ANSIBLE_CONFIG"] = os.path.join(ANSIBLE_DIR, "ansible.cfg")
+    env["ANSIBLE_CONFIG"] = os.path.join(ansible_dir, "ansible.cfg")
     env["ANSIBLE_NOCOLOR"] = "1"
     env["PYTHONUNBUFFERED"] = "1"  # so Ansible's output reaches the screen and log task by task
     return env
@@ -183,6 +183,8 @@ def lock_playbook_runs(log):
     """One playbook run at a time: two at once, with different customers.yml, could undo each other (an
     older run deleting a key file a newer one just wrote). Held until this command exits."""
     import fcntl
+    if getattr(log, "lock", None):
+        return
     path = os.path.join(LOG_DIR, "apply.lock")
     f = open(path, "a+")
     try:
@@ -197,26 +199,55 @@ def lock_playbook_runs(log):
     log.lock = f   # kept open (and locked) for the rest of the command
 
 
+def snapshot(log, dirty):
+    """A frozen copy of the repo for this run, so edits made while it runs can't leak into it (2026-11-28: an
+    edit to a role during an apply was picked up by that apply). The commit, or with --allow-dirty the working
+    tree as it is now. No .git in it."""
+    import shutil
+    import tempfile
+    root = tempfile.mkdtemp(prefix="cluster-run-")
+    if dirty:
+        for name in filter(None, git("ls-files", "-co", "--exclude-standard", "-z").split("\0")):
+            src = os.path.join(REPO, name)
+            if os.path.isfile(src):
+                os.makedirs(os.path.dirname(os.path.join(root, name)), exist_ok=True)
+                shutil.copy2(src, os.path.join(root, name))
+    else:
+        tar = subprocess.run(["git", "-C", REPO, "archive", "HEAD"], capture_output=True, check=True).stdout
+        subprocess.run(["tar", "-x", "-C", root], input=tar, check=True)
+    log.say(f"-- Running from a frozen copy of {'the working tree' if dirty else 'commit ' + git('rev-parse', '--short', 'HEAD').strip()}: {root}")
+    return root
+
+
 def run_playbook(args, log, playbook_file):
     lock_playbook_runs(log)
     if log.uncommitted and not args.allow_dirty:
         raise Refused("The repo has uncommitted changes. Commit them first, so this run matches a commit "
                       "(or pass --allow-dirty for a discovery run; the diff goes in the log).")
-    playbook = ["ansible-playbook", "-i", INVENTORY, playbook_file]
-    if args.limit:
-        playbook += ["--limit", args.limit]
-    if args.tags:
-        playbook += ["--tags", args.tags]
-    env = ansible_env()
-
     if not TESTING and not run_tests(log, ["code"]):
         log.say("Code tests failed; nothing was changed.")
         return EXIT_FAILED
     if playbook_file == "site.yml":
-        prepare_config(log)
+        prepare_config(log)          # may commit uids.yml: the copy is made after it
+    import shutil
+    root = snapshot(log, bool(log.uncommitted) and args.allow_dirty)
+    try:
+        return _run_playbook_from(args, log, playbook_file, root)
+    finally:
+        shutil.rmtree(root, ignore_errors=True)
+
+
+def _run_playbook_from(args, log, playbook_file, root):
+    ansible_dir = os.path.join(root, "ansible")
+    playbook = ["ansible-playbook", "-i", os.path.join(root, "config", "nodes.yml"), playbook_file]
+    if args.limit:
+        playbook += ["--limit", args.limit]
+    if args.tags:
+        playbook += ["--tags", args.tags]
+    env = ansible_env(ansible_dir)
 
     log.say("-- Preview (Ansible check mode; nothing is changed):")
-    code, out = log.run(playbook + ["--check", "--diff"], env=env, cwd=ANSIBLE_DIR)
+    code, out = log.run(playbook + ["--check", "--diff"], env=env, cwd=ansible_dir)
     if code != 0:
         log.say("Preview failed; nothing was changed.")
         return EXIT_FAILED
@@ -230,13 +261,13 @@ def run_playbook(args, log, playbook_file):
     confirm(log, f"Make the {changes} change(s) shown above?", args.yes)
 
     log.say("-- Applying:")
-    code, _ = log.run(playbook + ["--diff"], env=env, cwd=ANSIBLE_DIR)
+    code, _ = log.run(playbook + ["--diff"], env=env, cwd=ansible_dir)
     if code != 0:
         log.say("Apply failed; see above.")
         return EXIT_FAILED
 
     log.say("-- Checking: a second preview should find nothing left to change.")
-    code, out = log.run(playbook + ["--check"], env=env, cwd=ANSIBLE_DIR)
+    code, out = log.run(playbook + ["--check"], env=env, cwd=ansible_dir)
     left = count_changes(out)
     if code != 0 or left:
         log.say(f"Not settled: the check found {left} change(s) still to make. A role isn't repeatable; fix it.")
@@ -370,8 +401,10 @@ def commit(log, message, paths):
 
 
 def check_prices(config):
-    """rates.yml is sound, and every customer's and user's own prices or discount can be worked out from it."""
-    import datetime
+    """rates.yml is sound, and every customer's and user's prices can be worked out from it: with every price
+    list from today's on (a later list may drop a GPU model someone's own price names), none of them free (a
+    price of 0 can't be enforced, and the jobs would cost nothing), and none of them over 20 times the default
+    (a typo like 50 for 0.50)."""
     import yaml
     with open(os.path.join(REPO, "config", "rates.yml")) as f:
         rates = yaml.safe_load(f)
@@ -379,16 +412,31 @@ def check_prices(config):
     if problems:
         raise billing.BillingError("rates.yml has problems:\n  - " + "\n  - ".join(problems))
     today = datetime.date.today()
+    current = billing.default_prices_at(rates, today)
+    lists = [current] + [billing.default_prices_at(rates, e["from"]) for e in rates["prices"]
+                         if billing._as_date(e["from"]) > today]
+    found = []
     for code, c in config["customers"].items():
-        try:
-            billing.customer_prices(billing.default_prices_at(rates, today), c)
-        except billing.BillingError as e:
-            raise billing.BillingError(f"customer {code}: {e}") from None
-        for username, u in (c.get("users") or {}).items():
-            try:
-                billing.customer_prices(billing.default_prices_at(rates, today), c, u)
-            except billing.BillingError as e:
-                raise billing.BillingError(f"user {username} ({code}): {e}") from None
+        for username, u in [(None, None)] + list((c.get("users") or {}).items()):
+            who = f"customer {code}" if username is None else f"user {username} ({code})"
+            for defaults in lists:
+                try:
+                    flat = billing.price_breakdown(defaults, c, u)
+                except billing.BillingError as e:
+                    found.append(f"{who}: {e}")
+                    break
+                default_flat = billing.price_breakdown(defaults, {})
+                prices = billing.customer_prices(defaults, c, u)
+                for partition in (rates.get("partitions") or {}):
+                    if billing.unit_hour_price(prices, rates, partition) <= 0:
+                        found.append(f"{who}: the {partition} partition would cost nothing per unit-hour "
+                                     f"(a price of zero can't be enforced in Slurm)")
+                for key, (value, _) in flat.items():
+                    if value > 20 * default_flat[key][0]:
+                        found.append(f"{who}: {key} {billing.show(value)} is over 20 times the default "
+                                     f"({billing.show(default_flat[key][0])}): a typo?")
+    if found:
+        raise billing.BillingError("prices have problems:\n  - " + "\n  - ".join(sorted(set(found))))
 
 
 def prepare_config(log):
@@ -420,6 +468,7 @@ def prepare_config(log):
 
 def change_config(args, log, message, edit):
     """Change customers.yml with edit(text) -> text: show the change, check it, commit it, apply it."""
+    lock_playbook_runs(log)    # before the commit: a change committed under a running apply could break it
     if log.uncommitted:
         raise Refused("The repo has uncommitted changes. Commit them first.")
     with open(cfg.CUSTOMERS_FILE) as f:
@@ -539,7 +588,8 @@ def cmd_user_show(args, log):
     print("SSH keys:")
     for k in info["keys"]:
         print(f"  {k}")
-    print(f"Prices on {info['prices_on']} (credits; storage is the company's):")
+    print(f"Prices on {info['prices_on']}, from the repo's config/rates.yml and customers.yml (credits; storage is "
+          f"the company's). Billing uses them from the next apply or hourly sync.")
     for k, p in info["prices"].items():
         print(f"  {k:<22} {p['price']:>10}   {p['from']}")
     return EXIT_OK

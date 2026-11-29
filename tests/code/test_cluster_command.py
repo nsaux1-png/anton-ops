@@ -136,6 +136,20 @@ class ClusterCommandTest(unittest.TestCase):
         self.assertIn("customer c4821: rates: no GPU model 'h100'", r.stdout)
         self.assertEqual(self.box.calls_made(), [])
 
+    def test_apply_runs_from_a_frozen_copy_so_edits_during_the_run_dont_leak_in(self):
+        self.box.write("ansible/site.yml", "# the committed playbook\n")
+        self.box.git("commit", "-qam", "a playbook")
+        r = self.cluster("apply", "--yes", FAKE_EDIT_REPO=self.box.root)
+        self.assertEqual(r.returncode, 0, r.stdout)
+        with open(self.box.calls + ".where") as f:
+            where = [line.split() for line in f.read().splitlines()]
+        self.assertEqual(len(where), 3)
+        self.assertTrue(all(not w[0].startswith(self.box.root) for w in where), where)   # not the repo itself
+        self.assertEqual(len({w[1] for w in where}), 1, "every pass saw the same, committed playbook")
+        self.assertIn("# edited during the run", self.box.read("ansible/site.yml"))   # the edit did happen
+        self.assertFalse(any(os.path.exists(w[0]) for w in where), "the copy is removed afterwards")
+        self.assertIn("Running from a frozen copy of commit", r.stdout)
+
     def test_only_one_apply_at_a_time(self):
         import fcntl
         with open(os.path.join(self.box.logs, "apply.lock"), "a+") as held:

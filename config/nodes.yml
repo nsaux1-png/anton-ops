@@ -41,6 +41,8 @@ all:
               gpu_slots: 10                 # each GPU's share of CPUs and memory is sized for 10 (2026-10-22: no 11th GPU)
               scratch_device: /dev/disk/by-id/nvme-Fanxiang_S660_4TB_26070712629000533   # 4 TB, fitted 2026-10-20 (SOP-132)
               slurm_tmp_disk_mb: 3800000    # /scratch is 3,813,585 MB (2026-10-21); what jobs may ask for with --tmp
+              scratch_gib_per_gpu: 350      # each job's /scratch limit per GPU, and each user's per GPU they may hold
+                                            # (10 x 350 GiB = 3.42 TiB of the 3.64 TiB disk; SOP-132)
               kernel_args:                  # extra kernel options on every boot entry (SOP-107)
                 - video=efifb:off           # these six came with the GPU bring-up, before this repo
                 - video=vesafb:off

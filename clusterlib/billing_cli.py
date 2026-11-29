@@ -64,10 +64,11 @@ def sync_prices(ledger, customers, rates, now, say):
 
 
 def highest_user_unit_price(ledger, code, customer, rates, now):
-    """The dearest unit-hour price anyone in the customer pays: its credit limit in Slurm is worked out at
-    this, so no one can run past the balance."""
+    """The dearest unit-hour price any active user in the customer pays: its credit limit in Slurm is worked
+    out at this, so no one can run past the balance (a suspended user's price doesn't hold the others back)."""
     partitions = list((rates.get("partitions") or {}).keys())
-    lists = [ledger.prices_at(code, now)] + [ledger.user_prices_at(code, u, now) for u in (customer.get("users") or {})]
+    active = [u for u, fields in (customer.get("users") or {}).items() if fields.get("status", "active") == "active"]
+    lists = [ledger.prices_at(code, now)] + [ledger.user_prices_at(code, u, now) for u in active]
     return max(billing.highest_unit_hour_price(p, rates, partitions) for p in lists if p)
 
 
@@ -159,27 +160,39 @@ def qos_usage():
 
 
 def sync_slurm_limits(ledger, customers, rates, now, say):
-    """Each customer's QOS limit = billing-minutes used so far + what their available credit buys."""
+    """Each customer's QOS limit = billing-minutes used so far + what their available credit buys. A problem
+    with one customer is reported at the end (the run fails) and never stops the others' limits."""
     usage = qos_usage()
     existing = set(usage)
+    problems = []
     for code in customers["customers"]:
-        qos = QOS_PREFIX + code
-        if qos not in existing:
-            run("sacctmgr", "-i", "add", "qos", qos, "Flags=NoDecay")
-            say(f"slurm: added QOS {qos}")
-            usage[qos] = (None, 0)
-        rows = run("sacctmgr", "-nP", "show", "assoc", "where", f"account={code}",
-                   "format=user,qos,defaultqos").strip().splitlines()
-        account_row = next((r for r in rows if r.startswith("|")), "")
-        if account_row != f"|{qos}|{qos}":
-            run("sacctmgr", "-i", "modify", "account", "where", f"name={code}", "set", f"QOS={qos}",
-                f"DefaultQOS={qos}")
-            say(f"slurm: account {code} uses QOS {qos}")
-        limit = billing.qos_limit(usage[qos][1], ledger.balance(code, now)["available"],
-                                  highest_user_unit_price(ledger, code, customers["customers"][code], rates, now))
-        if usage[qos][0] != limit:
-            run("sacctmgr", "-i", "modify", "qos", qos, "set", f"GrpTRESMins=billing={limit}")
-            say(f"slurm: {qos} limit {usage[qos][0]} -> {limit} billing-minutes")
+        try:
+            _sync_one_limit(ledger, customers, rates, now, say, code, usage, existing)
+        except (billing.BillingError, subprocess.CalledProcessError) as e:
+            problems.append(f"{code}: {e}")
+            say(f"slurm: {code}: credit limit NOT updated: {e}")
+    if problems:
+        raise billing.BillingError("credit limits not updated for " + "; ".join(problems))
+
+
+def _sync_one_limit(ledger, customers, rates, now, say, code, usage, existing):
+    qos = QOS_PREFIX + code
+    if qos not in existing:
+        run("sacctmgr", "-i", "add", "qos", qos, "Flags=NoDecay")
+        say(f"slurm: added QOS {qos}")
+        usage[qos] = (None, 0)
+    rows = run("sacctmgr", "-nP", "show", "assoc", "where", f"account={code}",
+               "format=user,qos,defaultqos").strip().splitlines()
+    account_row = next((r for r in rows if r.startswith("|")), "")
+    if account_row != f"|{qos}|{qos}":
+        run("sacctmgr", "-i", "modify", "account", "where", f"name={code}", "set", f"QOS={qos}",
+            f"DefaultQOS={qos}")
+        say(f"slurm: account {code} uses QOS {qos}")
+    limit = billing.qos_limit(usage[qos][1], ledger.balance(code, now)["available"],
+                              highest_user_unit_price(ledger, code, customers["customers"][code], rates, now))
+    if usage[qos][0] != limit:
+        run("sacctmgr", "-i", "modify", "qos", qos, "set", f"GrpTRESMins=billing={limit}")
+        say(f"slurm: {qos} limit {usage[qos][0]} -> {limit} billing-minutes")
 
 
 def grace(ledger, customers, jobs, now, say):
@@ -319,7 +332,7 @@ def cmd_check(args, ledger, customers, uids, rates):
     end = (start + datetime.timedelta(days=32)).replace(day=1)
     out = run("sacct", "-D", "-X", "-a", "-P", "-n", "-S", start.strftime("%Y-%m-%dT00:00:00"),
               "-E", end.strftime("%Y-%m-%dT00:00:00"), "-o", SACCT_FIELDS)
-    expected, charged = {}, {}
+    expected, charged, price_problems = {}, {}, []
     for line in out.splitlines():
         f = line.split("|")
         if len(f) < 11 or f[2] not in customers["customers"] or f[7] in ("", "Unknown", "None"):
@@ -330,16 +343,21 @@ def cmd_check(args, ledger, customers, uids, rates):
         record = ledger.job(db_index)
         if units <= 0:
             continue
-        if record is None:
-            started = local_to_utc(datetime.datetime.fromisoformat(f[6]))
-            price = billing.unit_hour_price(ledger.user_prices_at(f[2], f[3], started), rates, f[4])   # f[3]: the user
-        else:
-            price = record["unit_hour_price"]
+        started = local_to_utc(datetime.datetime.fromisoformat(f[6]))
+        prices = ledger.user_prices_at(f[2], f[3], started)                 # f[3]: the user who ran it
+        if prices is None:
+            price_problems.append(f"job record {db_index} ({f[3]}): no price was in effect when it started")
+            continue
+        price = billing.unit_hour_price(prices, rates, f[4])
+        if record is not None:
+            if record["unit_hour_price"] != price:
+                price_problems.append(f"job record {db_index} ({f[3]}): charged at {record['unit_hour_price']} "
+                                      f"micro-credits per unit-hour, but {f[3]}'s price then was {price}")
             if not record["refunded"]:
                 charged[db_index] = record["charged"]
         if not (record and record["refunded"]):
             expected[db_index] = billing.job_cost(units, int(f[8] or 0), price)
-    differences = billing.compare_charges(expected, charged)
+    differences = price_problems + billing.compare_charges(expected, charged)
     for d in differences:
         print(d)
     print(f"{args.month}: {len(expected)} finished job(s) checked, "
@@ -376,6 +394,9 @@ def cmd_customer_view(args, ledger, customers, uids, rates):
             print_statement(ledger, code, month)
     elif args.what == "usage":
         rows = ledger.jobs_for(code, None if manager else user, month)
+        # A manager sees what each colleague's job cost (they pay the bill), but not the price it was charged
+        # at: each person sees only their own prices.
+        rows = [r if r["username"] == user else {k: v for k, v in r.items() if k != "unit_hour_price"} for r in rows]
         if args.json:
             print(json.dumps([dict(r, started_at=r["started_at"].isoformat(),
                                    ended_at=r["ended_at"].isoformat() if r["ended_at"] else None) for r in rows],

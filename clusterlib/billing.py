@@ -114,6 +114,8 @@ def _settings(where, s, allowed, gpu_models):
         raise BillingError(f"{where}rates must be a set of prices, like gpu_hour.rtx5070ti: 0.40")
     fixed = {}
     for key, value in rates.items():
+        if not isinstance(key, str):
+            raise BillingError(f"{where}rates: unknown price '{key}'")
         if key.startswith("gpu_hour."):
             if key.split(".", 1)[1] not in gpu_models:
                 raise BillingError(f"{where}rates: no GPU model '{key.split('.', 1)[1]}' in the default price list")
@@ -130,28 +132,32 @@ def _settings(where, s, allowed, gpu_models):
 
 def price_breakdown(defaults, customer, user=None):
     """Each price, and where it comes from: {"gpu_hour.<model>" | key: (micro, source)}.
-    The most specific setting wins, for each price on its own:
-      1. the user's own price            (customers.yml, the user's rates:)
-      2. the user's discount, off the default price
-      3. the company's own price         (the customer's rates:)
-      4. the company's discount, off the default price (none: the default)
+    For each price on its own:
+      the company's price: its own price (the customer's rates:), else its discount off the default, else the
+                           default
+      a user's price:      their own price (the user's rates:), else the company's price less their discount.
+                           A user's discount never raises a price (review 3: a 10% "favour" on top of a
+                           negotiated company price must not cost more than that price).
     Storage is always the company's price: all its users' files share one limit."""
     models = defaults["gpu_hour"]
     c_discount, c_fixed = _settings("", customer, PRICE_KEYS, models)
     u_discount, u_fixed = _settings("user's ", user, USER_PRICE_KEYS, models)
     out = {}
     for key, default in [(f"gpu_hour.{m}", v) for m, v in models.items()] + [(k, defaults[k]) for k in PRICE_KEYS]:
-        users = key != "storage_gb_month"
-        if users and key in u_fixed:
-            out[key] = (u_fixed[key], "the user's own price")
-        elif users and u_discount is not None:
-            out[key] = (default * (100 - u_discount) // 100, f"the user's discount ({u_discount}%) off the default")
-        elif key in c_fixed:
-            out[key] = (c_fixed[key], "the company's own price")
+        if key in c_fixed:
+            base = (c_fixed[key], "the company's own price")
         elif c_discount:
-            out[key] = (default * (100 - c_discount) // 100, f"the company's discount ({c_discount}%) off the default")
+            base = (default * (100 - c_discount) // 100, f"the company's discount ({c_discount}%) off the default")
         else:
-            out[key] = (default, "the default")
+            base = (default, "the default")
+        if key == "storage_gb_month":
+            out[key] = base
+        elif key in u_fixed:
+            out[key] = (u_fixed[key], "the user's own price")
+        elif u_discount:
+            out[key] = (base[0] * (100 - u_discount) // 100, f"{base[1]}, less the user's discount ({u_discount}%)")
+        else:
+            out[key] = base
     return out
 
 
