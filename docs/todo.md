@@ -51,7 +51,7 @@ In order. Done items move to the "Done" sections below, or are recorded in the o
     - [x] **2026-11-28: Slurm drains a node with a broken GPU** (`cluster-node-check`, SOP-155): a missing GPU, one fallen off the bus, or `/scratch` without its quotas.
     - **Files deleted 30 days after the balance goes negative, with warnings first** is in the proposed terms, but nothing does it. Build it (with the email warnings) or take it out of the terms.
     - **OS updates on anton**, and a drain step for `./cluster upgrade` (SOP-201 covers only the compute nodes, and only while idle).
-    - **Disk wear** (SMART, NVMe wear) in `./cluster health` and the alerts.
+    - [x] **2026-11-28: disk wear** (SMART's verdict; NVMe critical warnings, media errors, wear over 80%) in `./cluster health`, so in the alerts.
 11. [ ] **Tidy-ups:** Slurm rebuilt with `libyaml-devel` and `json-c-devel` for `--json`/`--yaml` (SOP-151); the stale parts of `status.md` and `build-plan.md`.
 
 ### C. Needs a decision or something from you

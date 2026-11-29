@@ -78,5 +78,21 @@ class Checks(unittest.TestCase):
         self.assertEqual(h.summary([("a", "b", True, "")])[0][-1], "All healthy.")
 
 
+class DiskWear(unittest.TestCase):
+    NVME_A = "Critical Warning:                   0x00\nPercentage Used:                    3%\nMedia and Data Integrity Errors:    0\n"
+
+    def test_a_healthy_nvme_and_a_sas_disk(self):
+        self.assertEqual(h.disk_wear_ok("SMART overall-health self-assessment test result: PASSED", self.NVME_A),
+                         (True, "healthy, 3% worn"))
+        self.assertTrue(h.disk_wear_ok("SMART Health Status: OK", "")[0])
+
+    def test_failing_warned_erroring_or_worn_out(self):
+        self.assertFalse(h.disk_wear_ok("SMART overall-health self-assessment test result: FAILED!", "")[0])
+        self.assertIn("critical warning", h.disk_wear_ok("result: PASSED", self.NVME_A.replace("0x00", "0x04"))[1])
+        self.assertIn("media errors", h.disk_wear_ok("result: PASSED", self.NVME_A.replace("Errors:    0", "Errors:    12"))[1])
+        self.assertIn("worn", h.disk_wear_ok("result: PASSED", self.NVME_A.replace("3%", "85%"))[1])
+        self.assertFalse(h.disk_wear_ok("", "")[0], "no answer from smartctl is a problem, not healthy")
+
+
 if __name__ == "__main__":
     unittest.main()

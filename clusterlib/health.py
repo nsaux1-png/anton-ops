@@ -84,6 +84,28 @@ def mount_ok(host_view, device):
     return found == device, (found if found == device else f"{found}, expected {device}")
 
 
+NVME_WORN_PERCENT = 80      # NVMe "Percentage Used" (of its rated writes) worth replacing it before it fails
+
+
+def disk_wear_ok(health_output, attributes_output):
+    """A disk from smartctl -H and -A: SMART's own verdict, and for NVMe its critical warnings, media errors
+    and wear (Percentage Used)."""
+    import re
+    if "PASSED" not in health_output and "OK" not in health_output.split("SMART Health Status:")[-1][:20]:
+        verdict = next((l.strip() for l in health_output.splitlines() if "result" in l or "Status" in l), "no verdict")
+        return False, f"SMART: {verdict}"
+    warning = re.search(r"Critical Warning:\s*(0x[0-9a-fA-F]+)", attributes_output)
+    if warning and int(warning.group(1), 16) != 0:
+        return False, f"NVMe critical warning {warning.group(1)}"
+    errors = re.search(r"Media and Data Integrity Errors:\s*([\d,]+)", attributes_output)
+    if errors and int(errors.group(1).replace(",", "")) > 0:
+        return False, f"{errors.group(1)} media errors"
+    used = re.search(r"Percentage Used:\s*(\d+)%", attributes_output)
+    if used and int(used.group(1)) >= NVME_WORN_PERCENT:
+        return False, f"worn: {used.group(1)}% of its rated writes used"
+    return True, f"healthy{', ' + used.group(1) + '% worn' if used else ''}"
+
+
 def summary(results):
     """[(area, check, ok, detail)] as text lines, and whether everything is fine."""
     width = max([len(f"{a}: {c}") for a, c, _, _ in results] + [10])

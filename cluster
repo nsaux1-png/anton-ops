@@ -391,6 +391,13 @@ def cmd_health(args, log):
         add(head, "mail", ("empty" in queue or "Requests" not in queue or queue.endswith(" 0 Requests."),
                            f"to {m.get('MAIL_TO')}; queue: {queue or 'empty'}"))
 
+    for host in [head] + [n for n in helpers.hosts("compute") if reachable.get(n)]:
+        disks = helpers.run(host, "lsblk -dno NAME,TYPE | awk '$2 == \"disk\" {print $1}'").stdout.split()
+        for disk in disks:
+            add(host, f"disk wear {disk}", health.disk_wear_ok(
+                helpers.run(host, f"sudo smartctl -H /dev/{disk}").stdout,
+                helpers.run(host, f"sudo smartctl -A /dev/{disk}").stdout))
+
     lines, ok = health.summary(results)
     if getattr(args, "alert", False):
         return health_alert(results, lines)
