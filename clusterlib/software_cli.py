@@ -53,7 +53,9 @@ def run(cmd, env=None, as_builder=False):
     subprocess.run(cmd, check=True, env=env, cwd=(env or {}).get("HOME") if as_builder else None)
 
 
-BUILDER_ENV = ("HOME", "TMPDIR", "CONDA_PKGS_DIRS", "CONDA_OVERRIDE_CUDA", "PIP_NO_CACHE_DIR", "PATH", "LANG")
+BUILDER_ENV = ("HOME", "TMPDIR", "CONDA_PKGS_DIRS", "CONDA_OVERRIDE_CUDA", "PIP_NO_CACHE_DIR", "PATH", "LANG",
+               "CONDA_REMOTE_MAX_RETRIES", "CONDA_REMOTE_BACKOFF_FACTOR", "CONDA_REMOTE_READ_TIMEOUT_SECS",
+               "PIP_RETRIES", "PIP_TIMEOUT")
 
 
 def builder_owns(*paths):
@@ -82,8 +84,11 @@ def sha256(path):
 
 
 def build_env_vars(tmp):
-    """Downloads and unpacking go to the build folder on the RAID, not anton's system disk."""
-    return dict(os.environ, TMPDIR=tmp, APPTAINER_TMPDIR=tmp, PIP_NO_CACHE_DIR="1")
+    """Downloads and unpacking go to the build folder on the RAID, not anton's system disk. Gigabytes come over
+    the shared office network, so downloads retry patiently (the first jax build failed on connections, 2026-11-28)."""
+    return dict(os.environ, TMPDIR=tmp, APPTAINER_TMPDIR=tmp, PIP_NO_CACHE_DIR="1", CONDA_REMOTE_MAX_RETRIES="10",
+                CONDA_REMOTE_BACKOFF_FACTOR="3", CONDA_REMOTE_READ_TIMEOUT_SECS="120", PIP_RETRIES="10",
+                PIP_TIMEOUT="120")
 
 
 def write_marker(stack, **extra):
