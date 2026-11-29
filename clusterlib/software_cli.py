@@ -206,13 +206,21 @@ def build_cuda(stack, tmp):
         raise sw.SoftwareError(f"cuda {stack.version}: MD5 {digest} isn't NVIDIA's published one")
     if stack.spec.get("sha256") and sha256(runfile) != stack.spec["sha256"]:
         raise sw.SoftwareError(f"cuda {stack.version}: SHA-256 isn't the pinned one")
-    os.makedirs(os.path.dirname(stack.path), mode=0o755, exist_ok=True)
+    parent = os.path.dirname(stack.path)
+    os.makedirs(parent, mode=0o755, exist_ok=True)
     os.mkdir(stack.path, 0o755)
     builder_owns(stack.path, runfile)
     env = build_env_vars(tmp)
     env["HOME"] = tmp
-    run(["sh", runfile, "--silent", "--toolkit", f"--installpath={stack.path}", f"--tmpdir={tmp}",
-         "--no-man-page", "--no-drm", "--no-opengl-libs"], env=env, as_builder=True)
+    # NVIDIA's installer insists on writing to the parent folder too (it refused /cluster/software/cuda,
+    # 2026-11-28): the build user has it only while the installer runs.
+    builder_owns(parent)
+    try:
+        run(["sh", runfile, "--silent", "--toolkit", f"--installpath={stack.path}", f"--tmpdir={tmp}",
+             "--no-man-page", "--no-drm", "--no-opengl-libs"], env=env, as_builder=True)
+    finally:
+        os.chown(parent, 0, 0)
+        os.chmod(parent, 0o755)
     if not os.path.exists(os.path.join(stack.path, "bin", "nvcc")):
         raise sw.SoftwareError(f"cuda {stack.version}: no bin/nvcc after the install")
     hand_to_root(stack.path)
@@ -277,7 +285,7 @@ def cmd_build(args, stacks):
     os.umask(0o022)
     tmp_root = os.path.join(sw.ROOT, ".build")
     os.makedirs(tmp_root, mode=0o700, exist_ok=True)
-    built_now = []
+    built_now, failed = [], []
     for s in wanted:
         if is_built(s):
             say(f"{s.module or s.name}: already built")
@@ -298,7 +306,8 @@ def cmd_build(args, stacks):
         except (subprocess.CalledProcessError, sw.SoftwareError, OSError) as e:
             say(f"{s.module or s.name}: FAILED ({e}); removing what was half built")
             remove_partial(s)
-            return 1
+            failed.append(s.module or s.name)
+            continue                    # the others still get built, and what's built gets published
         except BaseException:           # Ctrl-C, a killed run: still leave nothing half built
             say(f"{s.module or s.name}: interrupted; removing what was half built")
             remove_partial(s)
@@ -309,6 +318,9 @@ def cmd_build(args, stacks):
     for f in publish(stacks):
         say(f"published {f}")
     say(f"built: {', '.join(built_now)}" if built_now else "nothing new to build")
+    if failed:
+        say(f"FAILED: {', '.join(failed)}")
+        return 1
     return 0
 
 
