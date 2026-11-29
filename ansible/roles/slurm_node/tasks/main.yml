@@ -120,14 +120,11 @@
 # be drained and idle. CloneNSScript and CloneNSEpilog set and clear each job's scratch limit (role scratch).
 - name: What job_container.conf should say
   ansible.builtin.set_fact:
+    # One line: Slurm 26.05 reads CloneNSScript, CloneNSEpilog and InitScript only from the BasePath line (or a
+    # NodeName line), and silently ignores them on lines of their own (read_jcconf.c; found 2026-11-28).
     job_container_conf: |
       # Managed by Ansible (ansible/roles/slurm_node), SOP-132.
-      AutoBasePath=true
-      BasePath=/scratch/slurm
-      CloneNSScript=/usr/local/sbin/cluster-scratch-job-start
-      CloneNSScript_Wait=30
-      CloneNSEpilog=/usr/local/sbin/cluster-scratch-job-end
-      CloneNSEpilog_Wait=30
+      BasePath=/scratch/slurm AutoBasePath=true CloneNSScript=/usr/local/sbin/cluster-scratch-job-start CloneNSScript_Wait=30 CloneNSEpilog=/usr/local/sbin/cluster-scratch-job-end CloneNSEpilog_Wait=30
 
 - name: What job_container.conf says now
   ansible.builtin.slurp:

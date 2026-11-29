@@ -58,6 +58,7 @@ The mount has `nofail` and a 30-second device timeout, so a dead scratch disk ca
 4. Remove the role from `ansible/site.yml`.
 
 ## History
+- 2026-11-28: the job limits never took effect at first: Slurm 26.05 reads `CloneNSScript` and `CloneNSEpilog` only on the `BasePath` line of `job_container.conf`, and silently drops them on lines of their own (its `read_jcconf.c`). Also, Slurm runs them with no `PATH`. Both fixed; found by the live tests (a job's `df /tmp` showed the whole disk).
 - 2026-11-28: quotas: a user quota per user and a project quota per job (design reviewed by the advisor). Applied with douglas1 drained, after `nj95`'s jobs finished.
 - 2026-10-21: first version. It first used `namespace/linux`, whose `namespace.yaml` needs Slurm's YAML serializer. Our build has none (no `libyaml-devel` at build time), so slurmd stopped: "could not find plugin for application/x-yaml". Switched to `namespace/tmpfs`, which reads a plain `job_container.conf`.
   - The mount first landed only in sshd's own mount namespace (ProtectProc), so the host and slurmd didn't see it. Mounts now go through systemd mount units.
