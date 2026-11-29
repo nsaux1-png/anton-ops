@@ -37,9 +37,10 @@ class Stacks(unittest.TestCase):
 
     def test_round_2_envs_and_cuda(self):
         stacks = {s.module: s for s in sw.stacks(VERSIONS) if s.module}
-        for module in ("ml/2026.11", "jax/0.12.1", "chem/2026.11", "gromacs/2026.3", "llama.cpp/9923", "cuda/13.0"):
-            self.assertIn(module, stacks)
-            self.assertTrue(stacks[module].default, module)
+        defaults = {s.name for s in stacks.values() if s.default}
+        for name in ("ml", "jax", "chem", "gromacs", "llama.cpp", "cuda"):
+            self.assertIn(name, defaults, f"{name} has a default version")
+        self.assertEqual(sum(1 for s in stacks.values() if s.name == "chem" and s.default), 1)
         # one CUDA major per environment, and never newer than the driver runs (R580: 13.0)
         for s in stacks.values():
             if s.kind == "env" and s.spec.get("cuda"):
@@ -51,8 +52,9 @@ class Stacks(unittest.TestCase):
 
     def test_env_modules(self):
         stacks = {s.module: s for s in sw.stacks(VERSIONS) if s.module}
-        text = sw.module_text(stacks["chem/2026.11"], None)
-        self.assertIn("prepend-path PATH /cluster/software/chem/2026.11/bin", text)
+        chem = next(s for s in stacks.values() if s.name == "chem" and s.default)
+        text = sw.module_text(chem, None)
+        self.assertIn(f"prepend-path PATH /cluster/software/chem/{chem.version}/bin", text)
         self.assertIn("conflict chem", text)
         self.assertIn("--system-site-packages", text)
         cuda = sw.module_text(stacks["cuda/13.0"], None)
@@ -80,7 +82,9 @@ class Stacks(unittest.TestCase):
     def test_the_readme_describes_each_env(self):
         stacks = sw.stacks(VERSIONS)
         text = sw.readme_text(stacks, {s.path for s in stacks})
-        self.assertIn("`module load chem/2026.11` (the default): Chemistry and materials", text)
+        chem = next(s for s in stacks if s.name == "chem" and s.default)
+        self.assertIn(f"`module load chem/{chem.version}` (the default): Chemistry and materials", text)
+        self.assertNotIn("gromacs", text, "a held-back module isn't offered to customers")
         self.assertIn("`module load cuda/13.0` (the default): NVIDIA's CUDA toolkit", text)
 
     def test_a_rolling_build_copies_its_env_and_can_take_the_default(self):

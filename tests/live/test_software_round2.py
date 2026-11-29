@@ -178,6 +178,11 @@ class Chem(unittest.TestCase):
 
 
 class Gromacs(unittest.TestCase):
+    def setUp(self):
+        if ENVS.get("gromacs", {}).get("publish") is False:
+            self.skipTest("gromacs is held back from customers (publish: false in versions.yml): conda-forge's "
+                          "build segfaults on these GPUs; see docs/todo.md")
+
     MDP = ("integrator=md\nnsteps=2000\ndt=0.002\ncutoff-scheme=Verlet\nnstlist=10\ncoulombtype=PME\n"
            "rcoulomb=1.0\nrvdw=1.0\ntcoupl=V-rescale\ntc-grps=System\ntau-t=0.1\nref-t=300\n"
            "constraints=h-bonds\nnstlog=1000\nnstenergy=1000\n")

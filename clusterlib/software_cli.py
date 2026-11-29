@@ -178,6 +178,15 @@ def build_env(stack, miniforge, tmp):
             if "==" in p:
                 name, version = p.split("==", 1)
                 pins[name.lower()] = version
+    for link, target in (spec.get("links") or {}).items():       # inside the environment only, relative
+        where = os.path.join(stack.path, link)
+        if not os.path.realpath(where).startswith(stack.path + "/") or \
+                not os.path.exists(os.path.join(stack.path, target)):
+            raise sw.SoftwareError(f"{stack.module}: link {link} -> {target} must point inside the environment, at "
+                                   f"something that's there")
+        run(["mkdir", "-p", os.path.dirname(where)], env=env, as_builder=True)
+        run(["ln", "-sfn", os.path.relpath(os.path.join(stack.path, target), os.path.dirname(where)), where], env=env,
+            as_builder=True)
     frozen = subprocess.run([pip, "freeze"], check=True, capture_output=True, text=True, env=env).stdout
     have = {line.split("==")[0].lower(): line.split("==")[1] for line in frozen.splitlines() if "==" in line}
     for name, version in pins.items():
@@ -266,7 +275,8 @@ def publish(stacks, root=sw.ROOT):
     miniforge = next((s for s in stacks if s.kind == "miniforge"), None)
     changed = []
     for s in stacks:
-        candidate = bool(s.spec.get("candidate"))
+        # publish: false (held back, e.g. it doesn't work on these GPUs yet): kept out of sight like a candidate.
+        candidate = bool(s.spec.get("candidate")) or s.spec.get("publish") is False
         # A candidate's module goes in a folder customers don't see (only the refresh's tests `module use` it),
         # so nobody starts work on a version that may be removed tomorrow (the advisor's review 8).
         where, other = ("modulefiles-candidates", "modulefiles") if candidate else ("modulefiles", "modulefiles-candidates")

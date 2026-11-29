@@ -180,7 +180,8 @@ def readme_text(all_stacks, built):
     lines = ["# Shared software", "",
              "Built and kept by the cluster's admins. Free: none of it counts against your storage limit.",
              "Read-only: install your own packages in your home or project folder. See /cluster/docs/guide.md.", ""]
-    mods = [s for s in all_stacks if s.module and s.path in built and not s.spec.get("candidate")]
+    mods = [s for s in all_stacks if s.module and s.path in built and not s.spec.get("candidate")
+            and s.spec.get("publish") is not False]
     if mods:
         lines += ["## Modules (`module avail`, `module load <name>`)", ""]
         lines += [f"- `module load {s.module}`" + (" (the default)" if s.default and s.kind != "miniforge" else "")
