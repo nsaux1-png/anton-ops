@@ -45,8 +45,9 @@
       content: |
         # Managed by Ansible (ansible/roles/test_schedule), SOP-144.
         [Timer]
-        # The 2nd of each month at 01:00: well before the Sunday 03:00 test run most months.
-        OnCalendar=*-*-02 01:00:00
+        # Every night at 01:00: new candidates are made once a month (the first run of a month), and a candidate
+        # whose tests were skipped (GPUs busy) is tested again the next night. Most nights it does nothing.
+        OnCalendar=*-*-* 01:00:00
         Persistent=true
         [Install]
         WantedBy=timers.target

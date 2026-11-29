@@ -353,6 +353,16 @@ def _newest_conda_version(package):
     return max((p["version"] for p in found), key=sw_lib.version_key, default=None)
 
 
+def module_tests_skipped(path, start, name):
+    """Whether, in the log from start on, a test of module `name` was skipped for a reason other than "testing
+    only" another module (the busy-GPU skips): such a run isn't a full test."""
+    with open(path) as f:
+        f.seek(start)
+        text = f.read()
+    return any("skipped" in line and "testing only" not in line for line in text.splitlines()
+               if line.startswith("test_") and " ... skipped" in line)
+
+
 def software_refresh(args, log):
     """The monthly refresh (SOP-144): a new build of each rolling env with this month's packages, tested on the
     GPUs; the default only if every test passes. Pinned envs are checked for newer upstream versions, for a
@@ -386,15 +396,26 @@ def software_refresh(args, log):
         _write_rolling(entries, "Software refresh: candidates " + ", ".join(f"{c['name']}/{month}" for c in candidates), log)
         if not _deploy_software_config(log):
             raise Refused("couldn't install the new software-rolling.yml on anton; see above")
+    # Earlier candidates still waiting for a full test run (GPUs were busy) are tested again.
+    candidates += [e for e in entries if e["status"] == "candidate" and e not in candidates]
+    if candidates:
         code, _ = log.run(["sudo", "/usr/local/sbin/cluster-software", "build"])
         listing = subprocess.run(["sudo", "/usr/local/sbin/cluster-software", "list"], capture_output=True,
                                  text=True).stdout.splitlines()
         built = {line.split()[1] for line in listing if len(line.split()) > 2 and line.split()[2] == "built"}
         for c in candidates:
-            module = f"{c['name']}/{month}"
+            module = f"{c['name']}/{c['version']}"
             is_built = module in built
+            start = os.path.getsize(log.path)
             passed = is_built and run_tests(log, ["live"], "test_software_round2", env={"CLUSTER_SOFTWARE_TEST": module})
+            with open(log.path) as f:
+                f.seek(start)
+                skipped = re.findall(r"skipped=(\d+)", f.read())
             c["tested"] = datetime.date.today().isoformat()
+            if passed and skipped and any(int(n) for n in skipped) and module_tests_skipped(log.path, start, c["name"]):
+                report.append(f"{module}: not promoted yet: some of its tests were skipped (GPUs busy); tried again "
+                              f"tomorrow")
+                continue
             if passed:
                 for e in entries:
                     if e["name"] == c["name"] and e["status"] == "default":
@@ -407,7 +428,7 @@ def software_refresh(args, log):
                 report.append(f"{module}: {'tests FAILED' if is_built else 'build FAILED'}; removed, the default "
                               f"is unchanged (log: {log.path})")
         _write_rolling(entries, "Software refresh: " + "; ".join(
-            f"{c['name']}/{month} {c['status']}" for c in candidates), log)
+            f"{c['name']}/{c['version']} {c['status']}" for c in candidates), log)
         _deploy_software_config(log)
         log.run(["sudo", "/usr/local/sbin/cluster-software", "build"])      # publishes the new defaults
     # Older versions beyond KEEP_ROLLING, for an admin to remove when no job needs them.
