@@ -77,7 +77,7 @@ class Slurmd(unittest.TestCase):
         for node in NODES:
             with self.subTest(node=node):
                 def state_and_gpus():
-                    return run(HEAD, f"sinfo -h -N -n {node} -o '%T %G'").stdout.split()
+                    return run(HEAD, f"sinfo -h -N -n {node} -p gpu -o '%T %G'").stdout.split()
                 # "completing" passes in seconds after a job ends.
                 wait_until(lambda: state_and_gpus()[0] in usable, seconds=120)
                 state, gres = state_and_gpus()

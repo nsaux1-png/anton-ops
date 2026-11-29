@@ -79,7 +79,7 @@ A waiting job's size can't be changed: cancel it and submit again. Your time lim
 | `gpu-high` | **1.5×** | Urgent work: goes first in the queue | 3 jobs at a time per person, 10 in the whole queue |
 
 - No job ever stops another to start, except a `gpu-low` one: high and debug only go **first in the queue**.
-- **A `gpu-low` job that's stopped** gets `SIGTERM`, then **10 minutes**, then it's killed and put back in the queue, to start again from the beginning when a GPU is free. So save checkpoints, and resume from the newest one (section 5). You pay the low price for the time it ran. A job submitted with `--no-requeue` is cancelled instead of put back.
+- **A `gpu-low` job that's stopped** gets `SIGTERM`, then **10 minutes**, then it's killed and put back in the queue, to start again from the beginning when a GPU is free. So: when `SIGTERM` comes, save a checkpoint and **keep waiting** to be stopped (a job that exits by itself has finished, and isn't put back), and on every start resume from the newest checkpoint (section 5). You pay the low price for the time it ran. A job submitted with `--no-requeue`, and an interactive `srun` session, is cancelled instead of put back.
 - `prices` shows what a GPU-hour costs you in each tier.
 
 **Your limits** are set in your account, and can differ from a colleague's: how many GPUs you can use at once, how many jobs you can have waiting or running (500 unless agreed otherwise), how many may run at once, and a job's longest time limit (7 days unless agreed otherwise); and your company's totals. A job over a limit is refused when you submit it, or waits and won't start (`squeue --me` shows the reason).

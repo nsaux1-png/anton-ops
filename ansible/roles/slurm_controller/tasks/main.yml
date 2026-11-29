@@ -48,6 +48,9 @@
     timeout: 120
   when: not ansible_check_mode
 
+- name: The tiers' partition QOS, before slurmctld first reads slurm.conf
+  ansible.builtin.include_tasks: "{{ playbook_dir }}/tasks/partition_qos.yml"
+
 - name: Run slurmctld now and at boot
   ansible.builtin.systemd:
     name: slurmctld

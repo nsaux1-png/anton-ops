@@ -1,0 +1,15 @@
+# The job tiers' partition QOS must exist before slurmctld reads a slurm.conf that names them: it won't start
+# otherwise (the advisor's review 5). Made here by name only, as soon as slurmdbd answers; their limits are set
+# by cluster-slurm-accounts (role slurm_accounts). Included on the head node, before slurm.conf is written
+# (slurm_common) and before slurmctld is first started (slurm_controller).
+- name: QOS that exist now
+  ansible.builtin.command: sacctmgr -nP show qos format=name
+  register: existing_qos
+  changed_when: false
+  check_mode: false     # it only reads; it fails harmlessly before slurmdbd exists
+  failed_when: false
+
+- name: The job tiers' partition QOS exist
+  ansible.builtin.command: sacctmgr -i add qos {{ item }}
+  loop: "{{ slurm_partition_qos.keys() | list }}"
+  when: existing_qos.rc == 0 and item not in existing_qos.stdout_lines

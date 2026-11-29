@@ -194,8 +194,10 @@ class Preemption(unittest.TestCase):
             self.skipTest(f"{NODE} is running customers' jobs: the test needs every GPU")
         gpus = int(var(NODE, "gpu_count"))
         tag = uuid.uuid4().hex[:8]
-        script = (f"trap 'echo TERM-{tag} >> ~/cluster-test-preempt-{tag}; exit 0' TERM; "
-                  f"echo START-{tag} >> ~/cluster-test-preempt-{tag}; sleep 600 & wait")
+        # What the guide tells customers: on SIGTERM save a checkpoint, then keep going until Slurm stops the
+        # job at the end of the grace time and puts it back in the queue.
+        script = (f"trap 'echo TERM-{tag} >> ~/cluster-test-preempt-{tag}' TERM; "
+                  f"echo START-{tag} >> ~/cluster-test-preempt-{tag}; while true; do sleep 1000 & wait $!; done")
         low, out = submit(LIMITED, f"-p gpu-low --gpus={gpus} --time=30 --requeue", script)
         normal = None
         try:
@@ -204,7 +206,8 @@ class Preemption(unittest.TestCase):
                 self.skipTest(f"the low job didn't get all {gpus} GPUs (someone else's job started)")
             normal, out = submit(OTHER, "--gpus=1 --time=5", "true")
             self.assertIsNotNone(normal, out)
-            self.assertTrue(wait_until(lambda: state(normal) in ("", "RUNNING", "COMPLETING"), seconds=300),
+            grace = SLURM["slurm_preempt_grace_seconds"]
+            self.assertTrue(wait_until(lambda: state(normal) in ("", "RUNNING", "COMPLETING"), seconds=grace + 300),
                             "the normal job never started: the low one wasn't preempted")
             log = as_user(LIMITED, f"cat ~/cluster-test-preempt-{tag}").stdout
             self.assertIn(f"TERM-{tag}", log, "the low job didn't get SIGTERM first")

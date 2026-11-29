@@ -110,6 +110,10 @@
     group: root
     mode: "0755"
 
+- name: The tiers' partition QOS, before slurm.conf names them
+  ansible.builtin.include_tasks: "{{ playbook_dir }}/tasks/partition_qos.yml"
+  when: "'head' in group_names"
+
 - name: slurm.conf and cgroup.conf, the same on every machine
   ansible.builtin.template:
     src: "{{ item }}.j2"

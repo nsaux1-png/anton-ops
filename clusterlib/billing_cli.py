@@ -130,7 +130,9 @@ def charge_jobs(ledger, customers, rates, now, say):
                       or ledger.user_prices_at(j["account"], j["user"], now))     # each job at its user's price
             ledger.record_job(j["db_index"], j["job_id"], j["account"], j["user"], j["partition"], j["units"],
                               billing.unit_hour_price(prices, rates, j["partition"]), started)
-        ended = local_to_utc(j["end"]) if j["state"] not in ("RUNNING", "SUSPENDED", "REQUEUED") else None
+        # A record with an end time is over, whatever its state: a requeued (preempted) run's record ends, and the
+        # job's next run is a record of its own (DBIndex), charged on its own.
+        ended = local_to_utc(j["end"]) if j["end"] and j["state"] not in ("RUNNING", "SUSPENDED") else None
         cost = ledger.charge_job(j["db_index"], j["elapsed"], j["state"], ended, operator(), now)
         if cost:
             say(f"job {j['job_id']} ({j['user']}): charged {billing.show(cost)}")
