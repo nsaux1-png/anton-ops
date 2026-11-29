@@ -37,6 +37,16 @@
   when: not (ansible_check_mode and mail_packages is changed)
   notify: Reload postfix
 
+# No SMTP listener at all: mail is handed over by the sendmail command (pickup), where authorized_submit_users
+# applies. A listener on 127.0.0.1:25 would let any local user relay through our account by talking SMTP.
+- name: No SMTP listener (sendmail only)
+  ansible.builtin.lineinfile:
+    path: /etc/postfix/master.cf
+    regexp: '^#?smtp\s+inet\s'
+    line: "#smtp      inet  n       -       n       -       -       smtpd   (off: SOP-172, sendmail only)"
+  when: not (ansible_check_mode and mail_packages is changed)
+  notify: Restart postfix
+
 - name: The app password
   ansible.builtin.slurp:
     src: /etc/cluster/secrets/smtp-password

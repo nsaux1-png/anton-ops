@@ -8,6 +8,9 @@ subject="Slurm job"
 while getopts "s:" opt; do
     case $opt in s) subject=$OPTARG ;; *) ;; esac
 done
+# Nothing from the job may start a line of its own: a newline in a job name must not add a header (Bcc:).
+clean() { printf '%s' "$1" | tr -d '\000-\037\177' | cut -c1-200; }
+subject=$(clean "$subject")
 user=${SLURM_JOB_USER:-}
 to=$(awk -v u="$user" '$1 == u {print $2; exit}' "$MAP" 2>/dev/null)
 if [ -z "$user" ] || [ -z "$to" ]; then
@@ -16,6 +19,7 @@ if [ -z "$user" ] || [ -z "$to" ]; then
 fi
 {
     printf 'To: %s\nSubject: [cluster] %s\n\n' "$to" "$subject"
-    printf 'Job %s (%s), user %s: %s\n' "${SLURM_JOB_ID:-?}" "${SLURM_JOB_NAME:-}" "$user" "${SLURM_JOB_STATE:-${SLURM_JOB_MAIL_TYPE:-}}"
+    printf 'Job %s (%s), user %s: %s\n' "$(clean "${SLURM_JOB_ID:-?}")" "$(clean "${SLURM_JOB_NAME:-}")" "$user" \
+        "$(clean "${SLURM_JOB_STATE:-${SLURM_JOB_MAIL_TYPE:-}}")"
     printf '\nsqueue --me and sacct -j %s on the login node show more.\n' "${SLURM_JOB_ID:-}"
 } | /usr/sbin/sendmail -t

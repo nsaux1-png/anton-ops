@@ -2,6 +2,11 @@
   ansible.builtin.command: postmap /etc/postfix/sasl_passwd
   notify: Reload postfix
 
+- name: Restart postfix
+  ansible.builtin.systemd:
+    name: postfix
+    state: restarted
+
 - name: Reload postfix
   ansible.builtin.systemd:
     name: postfix

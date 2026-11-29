@@ -23,12 +23,12 @@ def postconf(key):
 
 
 class Postfix(unittest.TestCase):
-    def test_running_and_only_on_localhost(self):
+    def test_running_with_no_smtp_listener(self):
+        # Mail goes in only through the sendmail command; an SMTP port, even on localhost, would let any local
+        # user relay through our account.
         self.assertEqual(run(HEAD, "systemctl is-active postfix").stdout.strip(), "active")
+        self.assertEqual(run(HEAD, "sudo ss -ltnH 'sport = :25'").stdout.strip(), "")
         self.assertEqual(postconf("inet_interfaces"), "loopback-only")
-        listening = run(HEAD, "sudo ss -ltnH 'sport = :25'").stdout
-        for line in listening.splitlines():
-            self.assertRegex(line.split()[3], r"^(127\.0\.0\.1|\[::1\]):25$")
 
     def test_through_the_relay_encrypted_as_the_sending_account(self):
         host, port = var(HEAD, "mail_relay").split(":")
@@ -75,6 +75,16 @@ class JobEmails(unittest.TestCase):
                                 f"-t postfix/local -t postfix/pickup --no-pager -o cat").stdout
         self.assertTrue(wait_until(lambda: f"<{EMAIL['zz01']}>" in log(), seconds=60), log()[-800:])
         self.assertNotIn("attacker@example.com", log())
+
+    def test_a_newline_in_a_job_name_adds_no_header(self):
+        since = run(HEAD, "date '+%Y-%m-%d %H:%M:%S'").stdout.strip()
+        run(HEAD, "sudo -u slurm env SLURM_JOB_USER=zz01 SLURM_JOB_ID=1 "
+                  "SLURM_JOB_NAME=$'x\\nBcc: attacker@example.com' /usr/local/sbin/cluster-slurm-mail "
+                  "-s $'Slurm Job_id=1\\nBcc: attacker2@example.com' y@example.com")
+        log = lambda: run(HEAD, f"sudo journalctl --since '{since}' -t postfix/qmgr -t postfix/local -t postfix/smtp "
+                                f"--no-pager -o cat").stdout
+        self.assertTrue(wait_until(lambda: f"<{EMAIL['zz01']}>" in log(), seconds=60), log()[-800:])
+        self.assertNotIn("attacker", log())
 
     def test_a_user_with_no_address_gets_nothing(self):
         since = run(HEAD, "date '+%Y-%m-%d %H:%M:%S'").stdout.strip()

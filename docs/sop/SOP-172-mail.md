@@ -3,7 +3,7 @@
 
 ## Purpose
 - **Postfix on anton sends mail through Google Workspace** (`mail_relay` in `config/nodes.yml`, `smtp.gmail.com:587`), encrypted, logged in as `mail_from` (`nicolas@copperandstone.ai`, decided 2026-11-28: "we'll have to use nicolas for now") with an **app password** in `/etc/cluster/secrets/smtp-password`. That file is put there by an admin, root-only, never in the repo. Until it exists, everything is set up but nothing is sent, and `./cluster health` says "mail: off".
-- **Only root, slurm and the head admin may send** (`authorized_submit_users`): customers can't use the cluster to send mail. Postfix listens on localhost only.
+- **Only root, slurm and the head admin may send** (`authorized_submit_users`): customers can't use the cluster to send mail. Postfix has **no SMTP listener at all** (mail goes in only through the `sendmail` command, where that rule applies): a listener even on `127.0.0.1:25` would let any local user relay through our account by talking SMTP. Job names and subjects lose their control characters, so a newline in a job name can't add a header.
 - **What's sent, to `mail_to`:**
   - **alerts:** `cluster-health-alert.timer` runs `./cluster health --alert` every 15 minutes, and mails only when what's failing changes (new problems, or all clear again). It leaves no run log each time; each alert is in the journal (`journalctl -t cluster-health`).
   - **the weekly test results:** `./cluster test --mail` (the Sunday 03:00 run, SOP-191): passed or failed, the failures, the skips, and where the whole log is.
