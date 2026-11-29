@@ -412,34 +412,70 @@ class QuietLog:
         pass
 
 
-def health_alert(results, lines):
-    """Email the alert address when the set of failing checks changes (new problems, or problems cleared);
-    nothing when it's the same as last time (a changing detail, like a queue count, isn't a change). The last
-    state is kept in ~/.local/state/cluster/health-alert.json."""
-    from clusterlib import mail
-    state_file = os.path.expanduser("~/.local/state/cluster/health-alert.json")
-    failing = {f"{area}: {check}": detail for area, check, ok, detail in results if not ok}
+ALERT_STATE = "~/.local/state/cluster/health-alert.json"
+
+
+def _alert_state():
     try:
-        with open(state_file) as f:
-            previous = json.load(f)
+        with open(os.path.expanduser(ALERT_STATE)) as f:
+            state = json.load(f)
+        return state if isinstance(state, dict) and "reported" in state else {"reported": {}, "last": {}}
     except (OSError, ValueError):
-        previous = {}
-    new, cleared = mail.changed_problems(previous, failing)
-    if new or cleared:
-        subject = (f"{len(failing)} problem(s): " + "; ".join(new))[:150] if failing else "all checks OK again"
-        body = ""
-        if new:
-            body += "New:\n" + "".join(f"  {k}: {failing[k]}\n" for k in new) + "\n"
-        if cleared:
-            body += "Cleared:\n" + "".join(f"  {k}\n" for k in cleared) + "\n"
-        sent, why = mail.send(subject, body + "\n".join(lines))
-        subprocess.run(["logger", "-t", "cluster-health", f"alert: {subject} (sent: {sent}{'' if sent else ', ' + why})"])
-        if not sent:
-            return EXIT_FAILED          # the state isn't saved: the next run tries again
-    os.makedirs(os.path.dirname(state_file), exist_ok=True)
-    with open(state_file, "w") as f:
-        json.dump(failing, f)
+        return {"reported": {}, "last": {}}
+
+
+def _save_alert_state(state):
+    path = os.path.expanduser(ALERT_STATE)
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    with open(path, "w") as f:
+        json.dump(state, f)
+
+
+def health_alert(results, lines, now=None):
+    """Email the alert address when what's failing changes, and once a day at 8 with a summary (its absence
+    means something is wrong with anton itself). A problem is reported once it has failed two runs in a row,
+    and cleared once it has passed two runs in a row, so a flapping check can't mail every 15 minutes (the
+    advisor's review 6). A changing detail, like a queue count, isn't a change."""
+    import datetime
+    from clusterlib import mail
+    now = now or datetime.datetime.now()
+    state = _alert_state()
+    failing = {f"{area}: {check}": detail for area, check, ok, detail in results if not ok}
+    reported, last = state["reported"], state["last"]
+    confirmed = {k: v for k, v in failing.items() if k in last}            # failing now and last time
+    gone = [k for k in reported if k not in failing and k not in last]     # passing now and last time
+    new = sorted(k for k in confirmed if k not in reported)
+    daily = now.hour >= 8 and state.get("daily") != now.date().isoformat()
+    sent_ok = True
+    if new or gone:
+        subject = (f"{len(failing)} problem(s): " + "; ".join(new))[:150] if new else "cleared: " + "; ".join(gone)[:140]
+        body = ("New:\n" + "".join(f"  {k}: {failing[k]}\n" for k in new) + "\n" if new else "")
+        body += ("Cleared:\n" + "".join(f"  {k}\n" for k in gone) + "\n" if gone else "")
+        sent_ok, why = mail.send(subject, body + "\n".join(lines))
+        subprocess.run(["logger", "-t", "cluster-health", f"alert: {subject} (sent: {sent_ok}{'' if sent_ok else ', ' + why})"])
+        if sent_ok:
+            reported = {k: v for k, v in reported.items() if k not in gone} | {k: confirmed[k] for k in new}
+    if daily and sent_ok:
+        sent, why = mail.send(f"daily: {'all OK' if not failing else str(len(failing)) + ' problem(s)'}", "\n".join(lines))
+        if sent:
+            state["daily"] = now.date().isoformat()
+    state.update(reported=reported, last=failing)
+    _save_alert_state(state)
     return EXIT_OK if not failing else EXIT_FAILED
+
+
+def health_check_crashed(error):
+    """The health check itself failed (an SSH timeout, sudo asking for a password...): say so, once."""
+    from clusterlib import mail
+    state = _alert_state()
+    key = "the health check itself"
+    if key not in state["reported"]:
+        sent, why = mail.send("the health check itself failed", f"./cluster health --alert raised:\n\n{error}")
+        subprocess.run(["logger", "-t", "cluster-health", f"the check failed: {error!r} (sent: {sent})"])
+        if sent:
+            state["reported"][key] = str(error)[:200]
+            _save_alert_state(state)
+    return EXIT_FAILED
 
 
 def cmd_backup(args, log):
@@ -1003,7 +1039,14 @@ def main(argv):
               file=sys.stderr)
         return EXIT_REFUSED
     if getattr(args, "alert", False):     # health --alert: on a timer, no run log each time
-        return args.func(args, QuietLog())
+        try:
+            code = args.func(args, QuietLog())
+        except Exception:
+            return health_check_crashed(traceback.format_exc())
+        state = _alert_state()                # running again: a crash reported earlier is over
+        if state["reported"].pop("the health check itself", None) is not None:
+            _save_alert_state(state)
+        return code
     try:
         log = RunLog(argv)
     except OSError as e:

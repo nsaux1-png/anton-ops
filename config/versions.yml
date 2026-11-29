@@ -48,7 +48,7 @@ software:
               "rdkit=2026.09.3", openbabel, "openmm=8.6.1", pdbfixer, openff-toolkit, mdtraj, mdanalysis,
               pymatgen, phonopy, spglib, "cupy=14.2.0", numpy, scipy, pandas, matplotlib, jupyterlab]
       pip:
-        - packages: [gpu4pyscf-cuda13x==1.9.3, gpu4pyscf-libxc-cuda13x]
+        - packages: [gpu4pyscf-cuda13x==1.9.3, gpu4pyscf-libxc-cuda13x, pyscf-dispersion==1.7.0]
           no_deps: true                # its CuPy and PySCF are the conda ones above, not a second copy
       default: true
     - name: gromacs

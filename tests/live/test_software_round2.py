@@ -122,15 +122,19 @@ class Jax(unittest.TestCase):
 
 class Chem(unittest.TestCase):
     def test_gpu4pyscf_gives_pyscfs_energy(self):
-        code = ("from pyscf import gto, scf\n"
-                "from gpu4pyscf import scf as gscf\n"
+        code = ("import cupy\n"
+                "from pyscf import gto, scf, dft\n"
+                "from gpu4pyscf import scf as gscf, dft as gdft\n"
                 "mol = gto.M(atom='O 0 0 0; H 0 0.757 0.587; H 0 -0.757 0.587', basis='cc-pvdz', verbose=0)\n"
                 "e_cpu = scf.RHF(mol).kernel()\n"
-                "e_gpu = gscf.RHF(mol).kernel()\n"
-                "print('ENERGY', round(e_cpu, 6), abs(e_cpu - e_gpu) < 1e-6)\n")
+                "mf = gscf.RHF(mol); e_gpu = mf.kernel()\n"
+                "print('ENERGY', round(e_cpu, 6), abs(e_cpu - e_gpu) < 1e-6, isinstance(mf.mo_coeff, cupy.ndarray))\n"
+                "k = gdft.RKS(mol, xc='b3lyp'); k.disp = 'd3bj'; e_d3 = k.kernel()\n"
+                "c = dft.RKS(mol, xc='b3lyp'); c.disp = 'd3bj'; print('D3', abs(e_d3 - c.kernel()) < 1e-5)\n")
         r = in_job(self, f"module load chem && python -c {shlex.quote(code)}")
         self.assertIn("ENERGY -76.02", r.stdout, r.stderr)
-        self.assertIn("True", r.stdout.split("ENERGY")[-1], r.stdout + r.stderr)
+        self.assertIn("True True", r.stdout.split("ENERGY")[-1].splitlines()[0], "not the same energy, or not on the GPU")
+        self.assertIn("D3 True", r.stdout, "B3LYP-D3 on the GPU (dispersion) didn't match the CPU")
 
     def test_openmm_runs_on_cuda(self):
         code = ("import openmm as mm, openmm.app as app, openmm.unit as u\n"

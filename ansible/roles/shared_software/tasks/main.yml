@@ -51,10 +51,22 @@
     mode: "0755"
   loop: [modulefiles, containers]
 
-- name: Build folder (root only)
+# Round 2's builds run as this user, not root: whatever install scripts the downloaded packages carry never run
+# as root on the head node, which holds the ledger and every key (the advisor's review 6). What it builds is
+# handed to root when it's done, so it can't be changed afterwards either.
+- name: The software build user (no login)
+  ansible.builtin.user:
+    name: cluster-swbuild
+    system: true
+    shell: /sbin/nologin
+    home: /cluster/software/.build
+    create_home: false
+    password: "!!"
+
+- name: Build folder (the build user's only)
   ansible.builtin.file:
     path: /cluster/software/.build
     state: directory
-    owner: root
+    owner: cluster-swbuild
     group: root
     mode: "0700"

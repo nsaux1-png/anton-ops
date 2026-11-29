@@ -32,6 +32,7 @@ CUSTOMER_RE = re.compile(r"^c[0-9]{4}$")
 TEST_CUSTOMER_MAX = 99                         # c0001-c0099 are test customers
 KEY_RE = re.compile(r"^(ssh-ed25519|ssh-rsa|ecdsa-sha2-nistp(256|384|521)|sk-ssh-ed25519@openssh\.com"
                     r"|sk-ecdsa-sha2-nistp256@openssh\.com) [A-Za-z0-9+/]+=*( \S.*)?$")
+EMAIL_RE = re.compile(r"^[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+$")   # one address: no lists, names or spaces
 STATUSES = ("active", "suspended", "removed")
 ROLES = ("user", "manager")
 
@@ -198,8 +199,8 @@ def problems(config):
                 found.append(f"{uwhere}: unknown field '{key}'")
             if not isinstance(u.get("name"), str) or not u["name"].strip():
                 found.append(f"{uwhere}: needs a name")
-            if not isinstance(u.get("email"), str) or "@" not in u["email"]:
-                found.append(f"{uwhere}: needs an email address")
+            if not (isinstance(u.get("email"), str) and EMAIL_RE.match(u["email"])):
+                found.append(f"{uwhere}: needs one email address (job emails go to it)")
             found += _key_problems(uwhere, username, u, is_test, seen_keys)
             if u.get("status", "active") not in STATUSES:
                 found.append(f"{uwhere}: status must be one of {', '.join(STATUSES)}")

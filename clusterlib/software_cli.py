@@ -19,6 +19,7 @@ import yaml
 from clusterlib import software as sw
 
 VERSIONS = "/etc/cluster/config/versions.yml"
+BUILD_USER = "cluster-swbuild"    # round 2's builds run as this unprivileged user (role shared_software)
 CONDARC = """# Managed by cluster-software (SOP-144). This conda is shared and read-only: your environments and the
 # packages they're made from go in your own folder (they count against your storage limit).
 channels: [conda-forge]
@@ -41,9 +42,33 @@ def say(text):
     print(text, flush=True)
 
 
-def run(cmd, env=None):
+def run(cmd, env=None, as_builder=False):
+    """A build step. as_builder: as BUILD_USER, so downloaded install scripts never run as root."""
+    if as_builder:
+        cmd = ["runuser", "-u", BUILD_USER, "--", "env"] + [f"{k}={v}" for k, v in sorted((env or {}).items())
+                                                           if k in BUILDER_ENV] + cmd
     say("$ " + " ".join(cmd))
     subprocess.run(cmd, check=True, env=env)
+
+
+BUILDER_ENV = ("HOME", "TMPDIR", "CONDA_PKGS_DIRS", "CONDA_OVERRIDE_CUDA", "PIP_NO_CACHE_DIR", "PATH", "LANG")
+
+
+def builder_owns(*paths):
+    import pwd
+    u = pwd.getpwnam(BUILD_USER)
+    for p in paths:
+        os.chown(p, u.pw_uid, u.pw_gid)
+
+
+def hand_to_root(path):
+    """What the build user made, now root's and read-only for everyone else."""
+    for top, dirs, files in os.walk(path):
+        for name in [top] + [os.path.join(top, n) for n in dirs + files]:
+            os.lchown(name, 0, 0)
+            if not os.path.islink(name):
+                mode = os.lstat(name).st_mode
+                os.chmod(name, mode & ~0o022)
 
 
 def sha256(path):
@@ -101,26 +126,46 @@ def build_env(stack, miniforge, tmp):
     nothing in it needs a newer CUDA than the driver runs. What went in is recorded next to it."""
     spec = stack.spec
     env = build_env_vars(tmp)
-    env["CONDA_PKGS_DIRS"] = os.path.join(miniforge.path, "pkgs")
+    env.update(HOME=tmp, CONDA_PKGS_DIRS=os.path.join(tmp, "pkgs"))
     conda = os.path.join(miniforge.path, "bin", "conda")
     wanted = [f"python={spec['python']}", "pip"] + list(spec.get("conda") or [])
     if spec.get("cuda"):
         env["CONDA_OVERRIDE_CUDA"] = str(spec["cuda"])
         wanted.append(f"cuda-version={spec['cuda']}")
-    run([conda, "create", "-y", "-p", stack.path, "--override-channels", "-c", "conda-forge"] + wanted, env=env)
+    os.makedirs(os.path.dirname(stack.path), mode=0o755, exist_ok=True)
+    os.mkdir(stack.path, 0o755)
+    builder_owns(stack.path)
+    run([conda, "create", "-y", "-p", stack.path, "--override-channels", "-c", "conda-forge"] + wanted, env=env,
+        as_builder=True)
     pip = os.path.join(stack.path, "bin", "pip")
+    pins = {}          # name -> version pinned by an earlier step: later steps may not change them
+    constraints = os.path.join(tmp, "constraints.txt")
     for step in spec.get("pip") or []:
-        cmd = [pip, "install"] + (["--index-url", step["index"]] if step.get("index") else [])
+        with open(constraints, "w") as f:
+            f.write("".join(f"{n}=={v}\n" for n, v in pins.items()))
+        builder_owns(constraints)
+        cmd = [pip, "install", "--only-binary=:all:", "-c", constraints]
+        cmd += ["--index-url", step["index"]] if step.get("index") else []
         cmd += ["--no-deps"] if step.get("no_deps") else []
-        run(cmd + list(step["packages"]), env=env)
+        run(cmd + list(step["packages"]), env=env, as_builder=True)
+        for p in step["packages"]:
+            if "==" in p:
+                name, version = p.split("==", 1)
+                pins[name.lower()] = version
+    frozen = subprocess.run([pip, "freeze"], check=True, capture_output=True, text=True, env=env).stdout
+    have = {line.split("==")[0].lower(): line.split("==")[1] for line in frozen.splitlines() if "==" in line}
+    for name, version in pins.items():
+        if have.get(name) != version:
+            raise sw.SoftwareError(f"{stack.module}: {name} is {have.get(name)}, not the pinned {version}")
+    checked = subprocess.run([pip, "check"], capture_output=True, text=True, env=env).stdout
     explicit = subprocess.run([conda, "list", "-p", stack.path, "--explicit"], check=True, capture_output=True,
                               text=True, env=env).stdout
-    frozen = subprocess.run([pip, "freeze"], check=True, capture_output=True, text=True, env=env).stdout
+    hand_to_root(stack.path)
     with open(os.path.join(stack.path, "cluster-conda.txt"), "w") as f:
         f.write(explicit)
     with open(os.path.join(stack.path, "cluster-packages.txt"), "w") as f:
         f.write(frozen)
-    write_marker(stack, packages=frozen.split())
+    write_marker(stack, packages=frozen.split(), pip_check=checked.strip().splitlines())
 
 
 def md5(path):
@@ -140,10 +185,18 @@ def build_cuda(stack, tmp):
     digest = md5(runfile)
     if digest != stack.spec["md5"]:
         raise sw.SoftwareError(f"cuda {stack.version}: MD5 {digest} isn't NVIDIA's published one")
+    if stack.spec.get("sha256") and sha256(runfile) != stack.spec["sha256"]:
+        raise sw.SoftwareError(f"cuda {stack.version}: SHA-256 isn't the pinned one")
+    os.makedirs(os.path.dirname(stack.path), mode=0o755, exist_ok=True)
+    os.mkdir(stack.path, 0o755)
+    builder_owns(stack.path, runfile)
+    env = build_env_vars(tmp)
+    env["HOME"] = tmp
     run(["sh", runfile, "--silent", "--toolkit", f"--installpath={stack.path}", f"--tmpdir={tmp}",
-         "--no-man-page", "--no-drm", "--no-opengl-libs"], env=build_env_vars(tmp))
+         "--no-man-page", "--no-drm", "--no-opengl-libs"], env=env, as_builder=True)
     if not os.path.exists(os.path.join(stack.path, "bin", "nvcc")):
         raise sw.SoftwareError(f"cuda {stack.version}: no bin/nvcc after the install")
+    hand_to_root(stack.path)
     write_marker(stack, md5=digest, sha256=sha256(runfile))
 
 
@@ -214,7 +267,11 @@ def cmd_build(args, stacks):
             say(f"{s.module}: build miniforge first (./cluster software build miniforge)")
             return 1
         say(f"{s.module or s.name}: building in {s.path}")
+        remove_partial(s)               # anything an interrupted build left (it has no marker, so it isn't built)
         tmp = tempfile.mkdtemp(dir=tmp_root)
+        if s.kind in ("env", "cuda"):
+            os.chmod(tmp, 0o700)
+            builder_owns(tmp)
         try:
             {"miniforge": lambda: build_miniforge(s, tmp), "pytorch": lambda: build_pytorch(s, miniforge, tmp),
              "env": lambda: build_env(s, miniforge, tmp), "cuda": lambda: build_cuda(s, tmp),
@@ -223,6 +280,10 @@ def cmd_build(args, stacks):
             say(f"{s.module or s.name}: FAILED ({e}); removing what was half built")
             remove_partial(s)
             return 1
+        except BaseException:           # Ctrl-C, a killed run: still leave nothing half built
+            say(f"{s.module or s.name}: interrupted; removing what was half built")
+            remove_partial(s)
+            raise
         finally:
             shutil.rmtree(tmp, ignore_errors=True)
         built_now.append(s.module or s.name)

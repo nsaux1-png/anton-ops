@@ -96,6 +96,20 @@
     mode: "0640"
   when: not (ansible_check_mode and slurm_packages is defined and slurm_packages is skipped)
 
+# Counts job emails per user and hour (cluster-slurm-mail runs as slurm); /run is emptied at boot.
+- name: Folder for Slurm's job email counts
+  ansible.builtin.copy:
+    dest: /etc/tmpfiles.d/cluster-slurm-mail.conf
+    content: "d /run/cluster-slurm-mail 0700 slurm slurm 1d\n"
+    owner: root
+    group: root
+    mode: "0644"
+  register: mail_tmpfiles
+
+- name: Make that folder now
+  ansible.builtin.command: systemd-tmpfiles --create /etc/tmpfiles.d/cluster-slurm-mail.conf
+  when: mail_tmpfiles is changed and not ansible_check_mode
+
 - name: Slurm's MailProg
   ansible.builtin.copy:
     src: cluster-slurm-mail

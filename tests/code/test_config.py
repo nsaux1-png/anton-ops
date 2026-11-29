@@ -76,7 +76,10 @@ class Checking(unittest.TestCase):
         self.assertProblem(twice, "also listed under")
 
     def test_required_user_fields(self):
-        self.assertProblem(SAMPLE.replace("        email: alice@acme.example\n", ""), "needs an email")
+        self.assertProblem(SAMPLE.replace("        email: alice@acme.example\n", ""), "needs one email address")
+        for bad in ("alice@acme.example, eve@evil.example", "Alice <alice@acme.example>", "alice", "a b@c.example"):
+            with self.subTest(email=bad):
+                self.assertProblem(SAMPLE.replace("alice@acme.example", f'"{bad}"'), "needs one email address")
         self.assertProblem(SAMPLE.replace(f"        ssh_keys:\n          - {KEY}\n", ""), "needs ssh_keys")
         self.assertProblem(SAMPLE.replace(KEY, "not-a-key"), "doesn't look like an SSH public key")
 

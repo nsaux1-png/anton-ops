@@ -4,6 +4,11 @@
 # Slurm runs it as the slurm user, with: -s "<subject>" <recipient>, and SLURM_JOB_USER etc. in the environment.
 set -u
 MAP=/etc/cluster/mail-users
+CONF=/etc/cluster/mail.conf
+PER_HOUR=20        # job emails per user per hour; more are dropped, with one note saying so
+COUNTS=/run/cluster-slurm-mail
+# While mail is off (no app password yet), nothing: otherwise days of job emails would queue up and go out at once.
+grep -qx 'MAIL_ON=yes' "$CONF" 2>/dev/null || exit 0
 subject="Slurm job"
 while getopts "s:" opt; do
     case $opt in s) subject=$OPTARG ;; *) ;; esac
@@ -16,6 +21,16 @@ to=$(awk -v u="$user" '$1 == u {print $2; exit}' "$MAP" 2>/dev/null)
 if [ -z "$user" ] || [ -z "$to" ]; then
     logger -t cluster-slurm-mail "no address for job user '${user}' (${subject}); not sent"
     exit 0
+fi
+# A cap per user and hour, so 500 jobs with --mail-type=ALL can't use up the account's daily sending limit.
+mkdir -p "$COUNTS" 2>/dev/null
+count_file="$COUNTS/$user.$(date +%Y%m%d%H)"
+count=$(( $(cat "$count_file" 2>/dev/null || echo 0) + 1 ))
+echo "$count" > "$count_file"
+if [ "$count" -gt "$PER_HOUR" ]; then
+    [ "$count" -eq $(( PER_HOUR + 1 )) ] || exit 0
+    logger -t cluster-slurm-mail "$user: over $PER_HOUR job emails this hour; the rest of this hour's are dropped"
+    subject="more job emails this hour were not sent (over $PER_HOUR)"
 fi
 {
     printf 'To: %s\nSubject: [cluster] %s\n\n' "$to" "$subject"
