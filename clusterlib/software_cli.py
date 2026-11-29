@@ -374,8 +374,12 @@ def cmd_check(args, stacks):
         if not is_built(s):
             problems.append(f"{s.module or s.name}: not built")
             continue
-        if s.module and not os.path.exists(f"{sw.ROOT}/modulefiles/{s.module}"):
+        hidden = bool(s.spec.get("candidate")) or s.spec.get("publish") is False
+        folder = "modulefiles-candidates" if hidden else "modulefiles"
+        if s.module and not os.path.exists(f"{sw.ROOT}/{folder}/{s.module}"):
             problems.append(f"{s.module}: no module file")
+        if s.module and hidden and os.path.exists(f"{sw.ROOT}/modulefiles/{s.module}"):
+            problems.append(f"{s.module}: offered to customers, but it's a candidate or held back")
         mode = os.stat(s.path).st_mode
         if mode & 0o022:
             problems.append(f"{s.path}: writable by group or others")
