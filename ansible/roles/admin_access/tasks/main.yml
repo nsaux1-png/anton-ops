@@ -49,6 +49,7 @@
       # Managed by Ansible (ansible/roles/admin_access), SOP-108.
       AuthorizedKeysFile /etc/ssh/authorized_keys/%u
       PermitRootLogin no
+      PasswordAuthentication no
       KbdInteractiveAuthentication no
       GSSAPIAuthentication no
     owner: root
