@@ -60,7 +60,8 @@
     - role: shared_software
       tags: shared_software
     - backup
-    - test_schedule
+    - role: test_schedule
+      tags: test_schedule
 
 - name: Login nodes
   hosts: login_nodes

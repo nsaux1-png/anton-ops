@@ -83,6 +83,44 @@ class Stacks(unittest.TestCase):
         self.assertIn("`module load chem/2026.11` (the default): Chemistry and materials", text)
         self.assertIn("`module load cuda/13.0` (the default): NVIDIA's CUDA toolkit", text)
 
+    def test_a_rolling_build_copies_its_env_and_can_take_the_default(self):
+        rolling = {"rolling": [{"name": "ml", "version": "2026.12", "from": "2026.11", "status": "candidate"}]}
+        stacks = {s.module: s for s in sw.stacks(sw.with_rolling(VERSIONS, rolling)) if s.module}
+        self.assertIn("ml/2026.12", stacks)
+        self.assertEqual(stacks["ml/2026.12"].spec["pip"], stacks["ml/2026.11"].spec["pip"])
+        self.assertTrue(stacks["ml/2026.11"].default, "a candidate isn't the default")
+        self.assertFalse(stacks["ml/2026.12"].default)
+        rolling["rolling"][0]["status"] = "default"
+        stacks = {s.module: s for s in sw.stacks(sw.with_rolling(VERSIONS, rolling)) if s.module}
+        self.assertTrue(stacks["ml/2026.12"].default)
+        self.assertFalse(stacks["ml/2026.11"].default, "only one default")
+        self.assertEqual(stacks["ml/2026.12"].path, "/cluster/software/ml/2026.12")
+
+    def test_failed_rolling_builds_and_bad_entries(self):
+        failed = {"rolling": [{"name": "ml", "version": "2026.12", "from": "2026.11", "status": "failed"}]}
+        self.assertNotIn("ml/2026.12", [s.module for s in sw.stacks(sw.with_rolling(VERSIONS, failed))])
+        for bad in ({"name": "jax", "version": "x", "from": "0.12.1", "status": "candidate"},   # jax isn't rolling
+                    {"name": "ml", "version": "x", "from": "1999.01", "status": "candidate"},
+                    {"name": "ml", "version": "x", "from": "2026.11", "status": "maybe"}):
+            with self.subTest(entry=bad):
+                with self.assertRaises(sw.SoftwareError):
+                    sw.with_rolling(VERSIONS, {"rolling": [bad]})
+
+    def test_the_repos_rolling_file_is_valid(self):
+        with open(os.path.join(REPO, "config", "software-rolling.yml")) as f:
+            sw.stacks(sw.with_rolling(VERSIONS, yaml.safe_load(f)))
+
+    def test_versions_compare_as_numbers(self):
+        self.assertGreater(sw.version_key("0.12.10"), sw.version_key("0.12.9"))
+        self.assertGreater(sw.version_key("2026.12"), sw.version_key("2026.9"))
+        self.assertGreater(sw.version_key("10000"), sw.version_key("9923"))
+
+    def test_only_unpinned_envs_roll_and_pinned_ones_are_watched(self):
+        envs = {e["name"]: e for e in VERSIONS["software"]["envs"]}
+        self.assertEqual(sorted(n for n, e in envs.items() if e.get("rolling")), ["chem", "ml"])
+        for name in ("jax", "gromacs", "llama.cpp"):
+            self.assertIn("watch", envs[name], name)
+
     def test_pytorch_needs_miniforge(self):
         v = copy.deepcopy(VERSIONS)
         del v["software"]["miniforge"]

@@ -26,6 +26,19 @@ with open(os.path.join(REPO, "config", "versions.yml")) as f:
     SOFTWARE = yaml.safe_load(f)["software"]
 ENVS = {e["name"]: e for e in SOFTWARE.get("envs") or [] if e.get("default")}
 CUDA = next(c for c in SOFTWARE.get("cuda") or [] if c.get("default"))
+# ./cluster software refresh tests one candidate: CLUSTER_SOFTWARE_TEST=ml/2026.12. Then only that module's
+# tests run, against that version; the others skip.
+ONLY = os.environ.get("CLUSTER_SOFTWARE_TEST")
+if ONLY:
+    name, version = ONLY.split("/", 1)
+    ENVS = {name: dict(ENVS[name], version=version)}
+
+
+def module(name):
+    """What to load: the version under test, or the default."""
+    if name not in ENVS and name != "cuda":
+        raise unittest.SkipTest(f"testing only {ONLY}")
+    return f"{name}/{ENVS[name]['version']}" if name in ENVS else name
 
 
 def as_user(command, timeout=600):
@@ -52,7 +65,7 @@ class EveryModule(unittest.TestCase):
         for name, e in ENVS.items():
             with self.subTest(module=name):
                 self.assertIn(f"{name}/{e['version']}", avail)
-                r = as_user(f"module load {name} && command -v python && python -c 'import sys; print(sys.version)'")
+                r = as_user(f"module load {name}/{e['version']} && command -v python && python -c 'import sys; print(sys.version)'")
                 self.assertIn(f"/cluster/software/{name}/{e['version']}/bin/python", r.stdout, r.stderr)
                 self.assertIn(e["python"], r.stdout)
         self.assertIn(f"cuda/{CUDA['version']}", avail)
@@ -78,7 +91,7 @@ int main() {
 '''
 
     def test_nvcc_builds_for_these_gpus_and_it_runs(self):
-        script = (f"module load cuda && cat > k.cu <<'EOF'\n{self.KERNEL}\nEOF\n"
+        script = (f"module load {module('cuda')} && cat > k.cu <<'EOF'\n{self.KERNEL}\nEOF\n"
                   "nvcc --version | tail -2 && nvcc -arch=sm_120 -o k k.cu && ./k")
         r = in_job(self, script)
         self.assertIn(f"release {CUDA['version']}", r.stdout, r.stderr)
@@ -95,7 +108,7 @@ class ML(unittest.TestCase):
                 "out = m(input_ids=ids, labels=ids); out.loss.backward()\n"
                 "print('ARCH', 'sm_120' in torch.cuda.get_arch_list(), torch.cuda.get_device_name(0))\n"
                 "print('LOSS', out.loss.item() > 0, next(m.parameters()).grad is not None)\n")
-        r = in_job(self, f"module load ml && python -c {shlex.quote(code)}")
+        r = in_job(self, f"module load {module('ml')} && python -c {shlex.quote(code)}")
         self.assertIn("ARCH True NVIDIA GeForce RTX 5070 Ti", r.stdout, r.stderr)
         self.assertIn("LOSS True True", r.stdout, r.stderr)
 
@@ -103,11 +116,11 @@ class ML(unittest.TestCase):
         code = ("import torch, bitsandbytes as bnb\n"
                 "l = bnb.nn.Linear8bitLt(64, 64, has_fp16_weights=False).cuda()\n"
                 "print('BNB', l(torch.randn(2, 64, device='cuda', dtype=torch.float16)).shape)\n")
-        r = in_job(self, f"module load ml && python -c {shlex.quote(code)}")
+        r = in_job(self, f"module load {module('ml')} && python -c {shlex.quote(code)}")
         self.assertIn("BNB torch.Size([2, 64])", r.stdout, r.stderr)
 
     def test_jupyterlab_is_there(self):
-        r = as_user("module load ml && jupyter lab --version")
+        r = as_user(f"module load {module('ml')} && jupyter lab --version")
         self.assertRegex(r.stdout.strip(), r"^\d+\.\d+", r.stderr)
 
 
@@ -116,7 +129,7 @@ class Jax(unittest.TestCase):
         code = ("import jax, jax.numpy as jnp\n"
                 "x = jnp.ones((2048, 2048))\n"
                 "print('DEV', jax.devices()[0].platform, float((x @ x)[0, 0]))\n")
-        r = in_job(self, f"module load jax && python -c {shlex.quote(code)}")
+        r = in_job(self, f"module load {module('jax')} && python -c {shlex.quote(code)}")
         self.assertIn("DEV gpu 2048.0", r.stdout, r.stderr)
 
 
@@ -131,7 +144,7 @@ class Chem(unittest.TestCase):
                 "print('ENERGY', round(e_cpu, 6), abs(e_cpu - e_gpu) < 1e-6, isinstance(mf.mo_coeff, cupy.ndarray))\n"
                 "k = gdft.RKS(mol, xc='b3lyp'); k.disp = 'd3bj'; e_d3 = k.kernel()\n"
                 "c = dft.RKS(mol, xc='b3lyp'); c.disp = 'd3bj'; print('D3', abs(e_d3 - c.kernel()) < 1e-5)\n")
-        r = in_job(self, f"module load chem && python -c {shlex.quote(code)}")
+        r = in_job(self, f"module load {module('chem')} && python -c {shlex.quote(code)}")
         self.assertIn("ENERGY -76.02", r.stdout, r.stderr)
         self.assertIn("True True", r.stdout.split("ENERGY")[-1].splitlines()[0], "not the same energy, or not on the GPU")
         self.assertIn("D3 True", r.stdout, "B3LYP-D3 on the GPU (dispersion) didn't match the CPU")
@@ -147,11 +160,11 @@ class Chem(unittest.TestCase):
                 "ctx = mm.Context(system, mm.LangevinIntegrator(300, 1, 0.002), mm.Platform.getPlatformByName('CUDA'))\n"
                 "ctx.setPositions(pos); mm.LocalEnergyMinimizer.minimize(ctx); ctx.getIntegrator().step(100)\n"
                 "print('OPENMM', ctx.getPlatform().getName())\n")
-        r = in_job(self, f"module load chem && python -c {shlex.quote(code)}")
+        r = in_job(self, f"module load {module('chem')} && python -c {shlex.quote(code)}")
         self.assertIn("OPENMM CUDA", r.stdout, r.stderr)
 
     def test_the_other_codes_are_there(self):
-        r = as_user("module load chem && xtb --version 2>&1 | grep -m1 version && crest --version 2>&1 | grep -m1 -i version"
+        r = as_user(f"module load {module('chem')} && xtb --version 2>&1 | grep -m1 version && crest --version 2>&1 | grep -m1 -i version"
                     " && python -c 'import rdkit, psi4, ase, MDAnalysis, pymatgen, phonopy, openff.toolkit, tblite; "
                     "print(\"IMPORTS OK\")'", timeout=900)
         self.assertIn("IMPORTS OK", r.stdout, r.stderr)
@@ -163,7 +176,7 @@ class Gromacs(unittest.TestCase):
            "constraints=h-bonds\nnstlog=1000\nnstenergy=1000\n")
 
     def test_a_water_box_runs_on_the_gpu(self):
-        script = ("module load gromacs && gmx --version 2>&1 | grep -i 'GPU support' && "
+        script = (f"module load {module('gromacs')} && gmx --version 2>&1 | grep -i 'GPU support' && "
                   "gmx solvate -cs spc216.gro -box 3 3 3 -o w.gro >/dev/null 2>&1 && "
                   "n=$(( $(grep -c SOL w.gro) / 3 )) && "
                   "printf '#include \"oplsaa.ff/forcefield.itp\"\\n#include \"oplsaa.ff/spce.itp\"\\n"
@@ -179,7 +192,7 @@ class Gromacs(unittest.TestCase):
 
 class LlamaCpp(unittest.TestCase):
     def test_it_sees_the_gpu(self):
-        r = in_job(self, "module load llama.cpp && llama-server --list-devices 2>&1")
+        r = in_job(self, f"module load {module('llama.cpp')} && llama-server --list-devices 2>&1")
         self.assertRegex(r.stdout, r"CUDA0.*5070", r.stdout + r.stderr)
 
 

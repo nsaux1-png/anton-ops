@@ -51,6 +51,18 @@ Asked for 2026-11-28: "typical HPC software", so people use less of their storag
 - gpu4pyscf is double precision, which these cards do at 1/64 of their single-precision speed: fine for small molecules. Tell customers before they plan big jobs on it.
 - Start-up over NFS: a big environment is tens of thousands of small files. The tests time a cold start, as they do for `pytorch`.
 
+## Monthly updates, tested first (2026-11-28)
+The owner, 2026-11-28: "a cron job or something that periodically updates these packages and tests the updates". `cluster-software-refresh.timer` runs `./cluster software refresh` on the 2nd of each month at 01:00:
+1. **Rolling envs** (`rolling: true` in `versions.yml`: `ml`, `chem`) get a **candidate** with this month's packages, `ml/2026.12`, written to `config/software-rolling.yml` and committed. Pinned packages in them (PyTorch 2.14.1+cu130, gpu4pyscf, PySCF...) stay pinned.
+2. It's built (as the unprivileged build user, like every round-2 build) and **tested on the GPUs** with the same live tests as the current version (`CLUSTER_SOFTWARE_TEST=ml/2026.12 ... -k test_software_round2`).
+3. **Every test passed:** it becomes the default (`module load ml`). The previous version stays (status `kept`), so running jobs and customers' own environments built on it keep working; `module load ml/2026.11` still works.
+4. **Anything failed:** the candidate is removed and the default stays as it was.
+5. **Pinned envs** (`jax`, `gromacs`, `llama.cpp`, and `cuda`) are never upgraded on their own: their pins encode what the driver runs (CUDA 13.0 at most) and these GPUs need. The refresh checks conda-forge for newer versions of what they `watch:` and lists them, for a person to decide (a new `versions.yml` entry, built and tested like any other).
+6. Versions of a rolling env beyond the newest 3 are listed as removable; removing one is a person's decision (`./cluster software remove ml/2026.09`), since a customer may still use it.
+7. The result is mailed to the alert address (SOP-172), and every step is a logged `./cluster` run with its commits.
+
+Disk: round 2 is about 45 GB; with 3 versions of the rolling envs kept, about 90-130 GB of the RAID's 3.6 TB.
+
 ## When
 - First setup, and whenever `config/versions.yml` gets a new version.
 - Choosing a new PyTorch: the newest release with a build for the CUDA version the driver supports (R580: up to 13.0) and for these GPUs (Blackwell: 12.8 or newer). For example, 2.14.1 has builds for 12.6, 13.0 and 13.2: 12.6 can't run on Blackwell and 13.2 needs a newer driver, so it's 13.0. torchvision's matching release goes with it. torchaudio is left out while its releases lag behind torch's.

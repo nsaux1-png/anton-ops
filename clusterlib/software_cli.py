@@ -19,6 +19,7 @@ import yaml
 from clusterlib import software as sw
 
 VERSIONS = "/etc/cluster/config/versions.yml"
+ROLLING = "/etc/cluster/config/software-rolling.yml"
 BUILD_USER = "cluster-swbuild"    # round 2's builds run as this unprivileged user (role shared_software)
 CONDARC = """# Managed by cluster-software (SOP-144). This conda is shared and read-only: your environments and the
 # packages they're made from go in your own folder (they count against your storage limit).
@@ -29,9 +30,15 @@ auto_activate_base: false
 """
 
 
-def load(path=VERSIONS):
+def load(path=VERSIONS, rolling=ROLLING):
     with open(path) as f:
-        return sw.stacks(yaml.safe_load(f))
+        versions = yaml.safe_load(f)
+    try:
+        with open(rolling) as f:
+            versions = sw.with_rolling(versions, yaml.safe_load(f))
+    except FileNotFoundError:
+        pass
+    return sw.stacks(versions)
 
 
 def is_built(stack):
@@ -324,6 +331,25 @@ def cmd_build(args, stacks):
     return 0
 
 
+def cmd_remove(args, stacks):
+    """Remove one built version that isn't the default (a candidate that failed its tests, or an old one no job
+    needs any more). Never the default: customers' modules would break."""
+    s = next((s for s in stacks if s.module == args.module), None)
+    if s is None:
+        say(f"{args.module} isn't in versions.yml or software-rolling.yml")
+        return 2
+    if s.default:
+        say(f"{args.module} is the default: make another version the default first")
+        return 2
+    remove_partial(s)
+    for path in (f"{sw.ROOT}/modulefiles/{s.module}",):
+        if os.path.exists(path):
+            os.remove(path)
+    say(f"removed {s.module}")
+    publish([x for x in stacks if x.module != s.module])
+    return 0
+
+
 def cmd_check(args, stacks):
     """Exit 1 unless every stack is built, with its module file, and nothing is writable by customers."""
     problems = []
@@ -350,6 +376,9 @@ def main(argv=None):
     p.add_argument("name", nargs="?", help="one stack (e.g. pytorch or pytorch/2.14.1-cu130); default: all")
     p.set_defaults(func=cmd_build)
     sub.add_parser("check").set_defaults(func=cmd_check)
+    p = sub.add_parser("remove")
+    p.add_argument("module", help="name/version, never the default")
+    p.set_defaults(func=cmd_remove)
     args = parser.parse_args(argv)
     try:
         stacks = load()

@@ -1,0 +1,5 @@
+# Written by ./cluster software refresh (SOP-144); don't edit by hand. Each entry is a newer build of a
+# rolling environment in versions.yml (rolling: true): the same spec as the version it came from, with that
+# month's packages. status: candidate (built, being tested), default (passed: module load <name> gives it),
+# kept (an earlier default, still there for jobs and environments made with it), failed (removed).
+rolling: []

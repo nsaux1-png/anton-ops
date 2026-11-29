@@ -139,13 +139,14 @@ def cmd_ping(args, log):
     return EXIT_OK if code == 0 else EXIT_FAILED
 
 
-def test_env():
+def test_env(extra=None):
     env = dict(os.environ)
     env["PYTHONDONTWRITEBYTECODE"] = "1"
+    env.update(extra or {})
     return env
 
 
-def run_tests(log, kinds, pattern=None, root=REPO):
+def run_tests(log, kinds, pattern=None, root=REPO, env=None):
     """Run tests/<kind> for each kind ("code", "live") with unittest, from the repo or a copy of it (root).
     True if everything passed."""
     passed = True
@@ -155,7 +156,7 @@ def run_tests(log, kinds, pattern=None, root=REPO):
         if pattern:
             cmd += ["-k", pattern]
         log.say(f"-- {kind} tests:")
-        code, _ = log.run(cmd, env=test_env(), cwd=root)
+        code, _ = log.run(cmd, env=test_env(env), cwd=root)
         passed = passed and code == 0
     return passed
 
@@ -310,8 +311,127 @@ def cmd_credits(args, log):
 
 def cmd_software(args, log):
     """The shared software in /cluster/software, through cluster-software on anton (SOP-144)."""
+    if args.action == "refresh":
+        return software_refresh(args, log)
     code, _ = log.run(["sudo", "/usr/local/sbin/cluster-software", args.action] + args.rest)
     return {0: EXIT_OK, 2: EXIT_REFUSED}.get(code, EXIT_FAILED)
+
+
+ROLLING_FILE = os.path.join(REPO, "config", "software-rolling.yml")
+ROLLING_HEADER = """# Written by ./cluster software refresh (SOP-144); don't edit by hand. Each entry is a newer build of a
+# rolling environment in versions.yml (rolling: true): the same spec as the version it came from, with that
+# month's packages. status: candidate (built, being tested), default (passed: module load <name> gives it),
+# kept (an earlier default, still there for jobs and environments made with it), failed (removed).
+"""
+KEEP_ROLLING = 3      # versions of each rolling env kept; older ones are listed for an admin to remove
+
+
+def _write_rolling(entries, message, log):
+    import yaml
+    with open(ROLLING_FILE, "w") as f:
+        f.write(ROLLING_HEADER + yaml.safe_dump({"rolling": entries}, sort_keys=False))
+    commit(log, message, [ROLLING_FILE])
+    log.uncommitted = ""
+
+
+def _deploy_software_config(log):
+    """versions.yml and software-rolling.yml onto anton, for cluster-software (the shared_software role only)."""
+    deploy = argparse.Namespace(dry_run=False, yes=True, limit=None, tags="shared_software", allow_dirty=False)
+    return run_playbook(deploy, log, "site.yml") == EXIT_OK
+
+
+def _newest_conda_version(package):
+    out = subprocess.run(["/cluster/software/miniforge/26.7.2-1/bin/conda", "search", "--json", "--override-channels",
+                          "-c", "conda-forge", package], capture_output=True, text=True,
+                         env=dict(os.environ, CONDA_PKGS_DIRS=os.path.expanduser("~/.cache/cluster-conda-pkgs"),
+                                  CONDA_OVERRIDE_CUDA="13.0"), timeout=900)
+    try:
+        found = json.loads(out.stdout).get(package) or []
+    except ValueError:
+        return None
+    from clusterlib import software as sw_lib
+    return max((p["version"] for p in found), key=sw_lib.version_key, default=None)
+
+
+def software_refresh(args, log):
+    """The monthly refresh (SOP-144): a new build of each rolling env with this month's packages, tested on the
+    GPUs; the default only if every test passes. Pinned envs are checked for newer upstream versions, for a
+    person to decide. Everything is committed, so the repo always says what's installed."""
+    import yaml
+    from clusterlib import software as sw_lib, mail
+    lock_playbook_runs(log)
+    if log.uncommitted:
+        raise Refused("The repo has uncommitted changes. Commit them first.")
+    month = datetime.date.today().strftime("%Y.%m")
+    with open(os.path.join(REPO, "config", "versions.yml")) as f:
+        versions = yaml.safe_load(f)
+    with open(ROLLING_FILE) as f:
+        entries = (yaml.safe_load(f) or {}).get("rolling") or []
+    stacks = sw_lib.stacks(sw_lib.with_rolling(versions, {"rolling": entries}))
+    report = []
+    candidates = []
+    for env in (versions["software"].get("envs") or []):
+        if not env.get("rolling"):
+            continue
+        name = env["name"]
+        if any(e["name"] == name and str(e["version"]) == month for e in entries) or \
+                any(s.name == name and s.version == month for s in stacks):
+            report.append(f"{name}: {month} already built or tried this month")
+            continue
+        # The spec always comes from the hand-written entry in versions.yml; only the packages are newer.
+        candidates.append({"name": name, "version": month, "from": str(env["version"]), "status": "candidate",
+                           "tested": None})
+    if candidates:
+        entries += candidates
+        _write_rolling(entries, "Software refresh: candidates " + ", ".join(f"{c['name']}/{month}" for c in candidates), log)
+        if not _deploy_software_config(log):
+            raise Refused("couldn't install the new software-rolling.yml on anton; see above")
+        code, _ = log.run(["sudo", "/usr/local/sbin/cluster-software", "build"])
+        listing = subprocess.run(["sudo", "/usr/local/sbin/cluster-software", "list"], capture_output=True,
+                                 text=True).stdout.splitlines()
+        built = {line.split()[1] for line in listing if len(line.split()) > 2 and line.split()[2] == "built"}
+        for c in candidates:
+            module = f"{c['name']}/{month}"
+            is_built = module in built
+            passed = is_built and run_tests(log, ["live"], "test_software_round2", env={"CLUSTER_SOFTWARE_TEST": module})
+            c["tested"] = datetime.date.today().isoformat()
+            if passed:
+                for e in entries:
+                    if e["name"] == c["name"] and e["status"] == "default":
+                        e["status"] = "kept"
+                c["status"] = "default"
+                report.append(f"{module}: passed every test; it's the default now (the previous one stays)")
+            else:
+                c["status"] = "failed"
+                log.run(["sudo", "/usr/local/sbin/cluster-software", "remove", module])
+                report.append(f"{module}: {'tests FAILED' if is_built else 'build FAILED'}; removed, the default "
+                              f"is unchanged (log: {log.path})")
+        _write_rolling(entries, "Software refresh: " + "; ".join(
+            f"{c['name']}/{month} {c['status']}" for c in candidates), log)
+        _deploy_software_config(log)
+        log.run(["sudo", "/usr/local/sbin/cluster-software", "build"])      # publishes the new defaults
+    # Older versions beyond KEEP_ROLLING, for an admin to remove when no job needs them.
+    for env in (versions["software"].get("envs") or []):
+        if env.get("rolling"):
+            kept = [e for e in entries if e["name"] == env["name"] and e["status"] == "kept"]
+            for old in kept[:-max(KEEP_ROLLING - 2, 0)] if len(kept) > KEEP_ROLLING - 2 else []:
+                report.append(f"{env['name']}/{old['version']} can be removed when nobody needs it: "
+                              f"./cluster software remove {env['name']}/{old['version']}")
+    # Pinned envs: newer upstream versions, for a person to decide (their pins encode the driver's CUDA limit).
+    for env in (versions["software"].get("envs") or []):
+        if env.get("watch"):
+            newest = _newest_conda_version(env["watch"])
+            if newest and sw_lib.version_key(newest) > sw_lib.version_key(str(env["version"])):
+                report.append(f"{env['name']}: {env['watch']} {newest} is out (we have {env['version']}); "
+                              f"a new versions.yml entry if it suits these GPUs and the driver (SOP-144)")
+    for line in report:
+        log.say(line)
+    if args.mail:
+        failed = any("FAILED" in line for line in report)
+        sent, why = mail.send(f"software refresh {month}" + (": something FAILED" if failed else ""),
+                              "\n".join(report) or "nothing to do")
+        log.say("Mailed." if sent else f"Not mailed: {why}")
+    return EXIT_FAILED if any("FAILED" in line for line in report) else EXIT_OK
 
 
 def cmd_health(args, log):
@@ -930,9 +1050,13 @@ def build_parser():
                                    "  ./cluster software list\n"
                                    "  ./cluster software build            (everything not built yet)\n"
                                    "  ./cluster software build pytorch\n"
-                                   "  ./cluster software check            (exit 1 unless everything is built and published)",
+                                   "  ./cluster software check            (exit 1 unless everything is built and published)\n"
+                                   "  ./cluster software remove ml/2026.09  (a version that isn't the default)\n"
+                                   "  ./cluster software refresh          (the monthly rebuild of rolling envs, tested first)",
                        formatter_class=argparse.RawDescriptionHelpFormatter)
-    p.add_argument("action", choices=["list", "build", "check"])
+    p.add_argument("action", choices=["list", "build", "check", "remove", "refresh"])
+    p.add_argument("--yes", action="store_true", help="refresh: don't ask (the monthly timer)")
+    p.add_argument("--mail", action="store_true", help="refresh: mail the result to the alert address")
     p.add_argument("rest", nargs=argparse.REMAINDER)
     p.set_defaults(func=cmd_software)
 

@@ -52,7 +52,8 @@ In order. Done items move to the "Done" sections below, or are recorded in the o
     - **Files deleted 30 days after the balance goes negative, with warnings first** is in the proposed terms, but nothing does it. Build it (with the email warnings) or take it out of the terms.
     - **OS updates on anton**, and a drain step for `./cluster upgrade` (SOP-201 covers only the compute nodes, and only while idle).
     - [x] **2026-11-28: disk wear** (SMART's verdict; NVMe critical warnings, media errors, wear over 80%) in `./cluster health`, so in the alerts.
-11. [ ] **Tidy-ups:** Slurm rebuilt with `libyaml-devel` and `json-c-devel` for `--json`/`--yaml` (SOP-151); the stale parts of `status.md` and `build-plan.md`.
+11. [x] **2026-11-28, monthly software updates, tested first** (asked 2026-11-28): `./cluster software refresh` on a timer, the 2nd of each month (SOP-144).
+12. [ ] **Tidy-ups:** Slurm rebuilt with `libyaml-devel` and `json-c-devel` for `--json`/`--yaml` (SOP-151); the stale parts of `status.md` and `build-plan.md`.
 
 ### C. Needs a decision or something from you
 - [ ] **you: the mail app password** (D34, SOP-172). Decided 2026-11-28: send from `nicolas@copperandstone.ai` for now, and alerts go there. **Claude, 2026-11-28:** built: postfix through Google, alerts on change every 15 minutes, the weekly results by mail, Slurm's job emails only to each user's own address; off until **you** put the app password in `/etc/cluster/secrets/smtp-password` (SOP-172 has the steps). Then **Claude**: send-only mail on anton; health alerts; the weekly test results; Slurm's job emails (slurmctld logs `Configured MailProg is invalid` today); welcome emails. Also with email: low-balance warnings to each company's managers, monthly statements to the billing email, and a way to message every user (maintenance). **Today nobody hears when something breaks or a weekly test fails.**

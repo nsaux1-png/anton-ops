@@ -48,6 +48,39 @@ class Stack:
         return self.path + "." + MARKER.lstrip(".") if self.kind == "container" else f"{self.path}/{MARKER}"
 
 
+ROLLING_STATUSES = ("candidate", "default", "kept", "failed")
+
+
+def version_key(version):
+    """Compare versions like 2026.11, 0.12.1, 9923: numbers as numbers."""
+    import re
+    return [int(x) if x.isdigit() else x for x in re.split(r"[.\-+_]", str(version))]
+
+
+def with_rolling(versions, rolling):
+    """versions.yml with config/software-rolling.yml's builds added: each a copy of the env it came from, at
+    its own version. A rolling build that's the default takes the default from the others of its name."""
+    import copy
+    v = copy.deepcopy(versions)
+    envs = (v.get("software") or {}).get("envs") or []
+    for r in (rolling or {}).get("rolling") or []:
+        if r.get("status") not in ROLLING_STATUSES:
+            raise SoftwareError(f"software-rolling.yml: {r.get('name')} {r.get('version')}: unknown status")
+        if r["status"] == "failed":
+            continue
+        base = next((e for e in envs if e["name"] == r["name"] and str(e["version"]) == str(r["from"])), None)
+        if base is None or not base.get("rolling"):
+            raise SoftwareError(f"software-rolling.yml: {r['name']} {r['version']} comes from {r['from']}, "
+                                f"which isn't a rolling env in versions.yml")
+        entry = dict(copy.deepcopy(base), version=str(r["version"]), default=r["status"] == "default")
+        if entry["default"]:
+            for e in envs:
+                if e["name"] == r["name"]:
+                    e["default"] = False
+        envs.append(entry)
+    return v
+
+
 def stacks(versions, root=ROOT):
     """Everything config/versions.yml asks for, in build order (miniforge first: the others need it)."""
     sw = versions.get("software") or {}

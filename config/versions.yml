@@ -20,11 +20,15 @@ software:
   # Round 2 (SOP-144, 2026-11-28): conda environments, each a module <name>/<version>. conda: conda-forge
   # packages; pip: steps on top (index: another package index; no_deps: take only that package). cuda: the
   # CUDA version the environment is fixed to (the driver, R580, runs up to 13.0; Blackwell needs 12.8+).
+  # rolling: rebuilt each month by ./cluster software refresh with the newest packages (pinned ones stay),
+  # tested on the GPUs, and made the default only if every test passes (config/software-rolling.yml).
+  # watch: for the pinned ones, the package whose newer versions the refresh reports, for a person to decide.
   envs:
     - name: ml
       version: "2026.11"
       description: "PyTorch 2.14.1 (CUDA 13.0) with Hugging Face (transformers, datasets, accelerate, peft), Lightning, bitsandbytes, JupyterLab, numpy/scipy/pandas/scikit-learn/matplotlib"
       python: "3.12"
+      rolling: true
       pip:
         - index: https://download.pytorch.org/whl/cu130
           packages: [torch==2.14.1+cu130, torchvision==0.29.1+cu130]
@@ -36,6 +40,7 @@ software:
       version: 0.12.1
       description: "JAX 0.12.1 for CUDA 13.0 (conda-forge's build), with optax, flax and numpy/scipy"
       python: "3.12"
+      watch: jaxlib
       cuda: "13.0"
       conda: ["jax=0.12.1", "jaxlib=0.12.1=cuda130*", optax, flax, numpy, scipy, matplotlib, jupyterlab]
       default: true
@@ -43,6 +48,7 @@ software:
       version: "2026.11"
       description: "Chemistry and materials: PySCF with gpu4pyscf (GPU), xtb, tblite, CREST, DFT-D3/D4, geomeTRIC, Psi4, OpenMM (GPU), PDBFixer, OpenFF, RDKit, Open Babel, ASE, MDAnalysis, mdtraj, pymatgen, phonopy, spglib"
       python: "3.12"
+      rolling: true
       cuda: "13.0"
       conda: ["pyscf=2.15.1", geometric, simple-dftd3, dftd4, "xtb=6.8.0", tblite, crest, "psi4=1.11", ase,
               "rdkit=2026.09.3", openbabel, "openmm=8.6.1", pdbfixer, openff-toolkit, mdtraj, mdanalysis,
@@ -55,6 +61,7 @@ software:
       version: "2026.3"
       description: "GROMACS 2026.3, GPU build (CUDA 12.9 inside), single node: gmx mdrun -nb gpu"
       python: "3.12"
+      watch: gromacs
       cuda: "12.9"
       conda: ["gromacs=2026.3=nompi_cuda*"]
       default: true
@@ -62,6 +69,7 @@ software:
       version: "9923"
       description: "llama.cpp build 9923 for CUDA 13.0: llama-cli, llama-server, llama-bench for GGUF models"
       python: "3.12"
+      watch: llama.cpp
       cuda: "13.0"
       conda: ["llama.cpp=9923=cuda130*"]
       default: true

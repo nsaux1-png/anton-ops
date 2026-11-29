@@ -34,13 +34,14 @@
     group: wheel
     mode: "0750"
 
-- name: The versions it builds
+- name: The versions it builds (and the monthly refresh's builds)
   ansible.builtin.copy:
-    src: "{{ playbook_dir }}/../config/versions.yml"
-    dest: /etc/cluster/config/versions.yml
+    src: "{{ playbook_dir }}/../config/{{ item }}"
+    dest: "/etc/cluster/config/{{ item }}"
     owner: root
     group: wheel
     mode: "0640"
+  loop: [versions.yml, software-rolling.yml]
 
 - name: Folders for modules and container images (readable by everyone)
   ansible.builtin.file:

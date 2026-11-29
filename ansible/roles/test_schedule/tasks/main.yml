@@ -30,6 +30,26 @@
         Persistent=true
         [Install]
         WantedBy=timers.target
+    - name: cluster-software-refresh.service
+      content: |
+        # Managed by Ansible (ansible/roles/test_schedule), SOP-144.
+        [Unit]
+        Description=Rebuild the rolling shared software with this month's packages, test it, promote it (SOP-144)
+        [Service]
+        Type=oneshot
+        User={{ test_runner }}
+        WorkingDirectory={{ test_repo }}
+        ExecStart=/usr/bin/python3 {{ test_repo }}/cluster software refresh --yes --mail
+        TimeoutStartSec=12h
+    - name: cluster-software-refresh.timer
+      content: |
+        # Managed by Ansible (ansible/roles/test_schedule), SOP-144.
+        [Timer]
+        # The 2nd of each month at 01:00: well before the Sunday 03:00 test run most months.
+        OnCalendar=*-*-02 01:00:00
+        Persistent=true
+        [Install]
+        WantedBy=timers.target
     - name: cluster-health-alert.service
       content: |
         # Managed by Ansible (ansible/roles/test_schedule), SOP-172.
@@ -60,5 +80,5 @@
     enabled: true
     state: started
     daemon_reload: true
-  loop: [cluster-tests-weekly.timer, cluster-health-alert.timer]
+  loop: [cluster-tests-weekly.timer, cluster-health-alert.timer, cluster-software-refresh.timer]
   when: not (ansible_check_mode and test_units is changed)
