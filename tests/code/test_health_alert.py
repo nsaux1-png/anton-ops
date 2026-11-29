@@ -55,9 +55,19 @@ class Alerts(unittest.TestCase):
         self.assertEqual(len(self.sent), 2)
         self.assertTrue(self.sent[1].startswith("cleared: anton: disk /"))
 
-    def test_a_flapping_check_never_mails(self):
-        for i in range(8):
+    def test_a_check_failing_every_other_run_is_reported_once_it_has_failed_4_of_8(self):
+        for i in range(6):
             self.tick(*(["GPUs"] if i % 2 else []))
+        self.assertEqual(self.sent, [], "3 failures in 6 runs: not yet")
+        self.tick()
+        self.tick("GPUs")
+        self.assertEqual(len(self.sent), 1, "the 4th failure in 8 runs")
+        self.assertIn("douglas1: GPUs", self.sent[0])
+
+    def test_a_single_blip_never_mails(self):
+        self.tick("GPUs")
+        for _ in range(5):
+            self.tick()
         self.assertEqual(self.sent, [])
 
     def test_a_daily_summary_at_8_once_a_day(self):

@@ -1,40 +1,69 @@
 #!/bin/bash
 # Slurm's HealthCheckProgram on GPU nodes (SOP-155): stop new jobs landing on a node that's broken in a way
-# customers would pay for. slurmd runs it as root every HealthCheckInterval. On a problem it drains the node,
-# with the reason, so running jobs finish and nothing new starts; an admin looks and resumes it.
-#   - fewer GPUs than the node should have (config: /etc/cluster/node-check.conf, GPUS=)
-#   - a GPU has fallen off the bus since boot (the kernel log)
+# customers would pay for. slurmd runs it as root every HealthCheckInterval, and when it starts. On a problem
+# seen 3 checks in a row it drains the node, with the reason, so running jobs finish and nothing new starts.
+#   - fewer GPUs than the node should have (GPUS= in /etc/cluster/node-check.conf, or ACCEPT_GPUS= in the
+#     acknowledgement file below, while a GPU is known to be out)
+#   - a GPU has fallen off the bus (the kernel log, since the last acknowledgement)
 #   - /scratch isn't mounted with its quotas
+# nvidia-smi failing or hanging counts as a problem only if it does so twice in one check.
 # Only clear faults: a job's own GPU errors (most NVIDIA Xid codes) aren't the node's fault.
-# --check: say what it would do, change nothing (the live tests use it).
+# An admin who has looked and resumes the node acknowledges what's there now:
+#   sudo touch /etc/cluster/node-check.ack                 (old kernel log lines no longer count)
+#   echo ACCEPT_GPUS=9 | sudo tee /etc/cluster/node-check.ack   (also: run on with 9 GPUs for now)
+# --check: say what it finds, change nothing (the live tests use it).
 set -u
 CONF=/etc/cluster/node-check.conf
+ACK=/etc/cluster/node-check.ack
+STREAK=/run/cluster-node-check.bad
 NODE=$(hostname -s)
 CHECK_ONLY=no
 [ "${1:-}" = "--check" ] && CHECK_ONLY=yes
 GPUS=0
+ACCEPT_GPUS=
 # shellcheck source=/dev/null
 . "$CONF" 2>/dev/null
+# shellcheck source=/dev/null
+[ -f "$ACK" ] && . "$ACK" 2>/dev/null
+want=${ACCEPT_GPUS:-$GPUS}
 problems=()
-found=$(timeout 60 nvidia-smi -L 2>/dev/null | grep -c '^GPU ')
-if [ "$found" -lt "$GPUS" ]; then
-    problems+=("only $found of $GPUS GPUs")
+
+count_gpus() { timeout 20 nvidia-smi -L 2>/dev/null | grep -c '^GPU '; }
+found=$(count_gpus)
+if [ "$found" -eq 0 ]; then sleep 5; found=$(count_gpus); fi     # once more: one hung call isn't a dead node
+if [ "$found" -eq 0 ] && [ "$want" -gt 0 ]; then
+    problems+=("nvidia-smi lists no GPUs (twice)")
+elif [ "$found" -lt "$want" ]; then
+    problems+=("only $found of $want GPUs")
 fi
-if journalctl -k -b -q --no-pager 2>/dev/null | grep -q "fallen off the bus"; then
+since=()
+[ -f "$ACK" ] && since=(--since "@$(stat -c %Y "$ACK")")
+if journalctl -k -b -q --no-pager "${since[@]}" 2>/dev/null | grep -q "fallen off the bus"; then
     problems+=("a GPU fell off the bus")
 fi
 opts=$(findmnt -n -o OPTIONS /scratch 2>/dev/null)
 if [[ "$opts" != *usrquota* || "$opts" != *prjquota* ]]; then
     problems+=("/scratch not mounted with quotas")
 fi
+
 if [ ${#problems[@]} -eq 0 ]; then
-    [ "$CHECK_ONLY" = yes ] && echo "OK: $found GPUs, scratch with quotas"
+    [ "$CHECK_ONLY" = yes ] && echo "OK: $found GPUs, scratch with quotas" || rm -f "$STREAK"
     exit 0
 fi
 reason="cluster-node-check: $(IFS=';'; echo "${problems[*]}")"
 if [ "$CHECK_ONLY" = yes ]; then
     echo "WOULD DRAIN: $reason"
     exit 1
+fi
+bad=$(( $(cat "$STREAK" 2>/dev/null || echo 0) + 1 ))
+echo "$bad" > "$STREAK"
+if [ "$bad" -lt 3 ]; then
+    logger -t cluster-node-check "$NODE: $reason (check $bad of 3 before draining)"
+    exit 0
+fi
+# Never overwrite an admin's own drain, or drain twice.
+if scontrol show node "$NODE" -o 2>/dev/null | grep -qE 'State=[A-Z+]*DRAIN'; then
+    exit 0
 fi
 logger -t cluster-node-check "draining $NODE: $reason"
 scontrol update nodename="$NODE" state=drain reason="$reason"

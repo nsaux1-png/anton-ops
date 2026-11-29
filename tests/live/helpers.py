@@ -61,16 +61,28 @@ def run(host, command, timeout=120, input=None):
         argv = ["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=10", host, command]
     r = subprocess.run(argv, capture_output=True, text=True, timeout=timeout, input=input)
     if r.returncode != 0 and "srun" in command and "--immediate" in command and GPUS_BUSY.search(r.stderr):
-        raise unittest.SkipTest(f"no free GPU (customers' jobs hold them): {r.stderr.strip()[-160:]}")
+        skip_only_if_others_hold_the_gpus(r.stderr.strip()[-160:])
     return r
 
 
+def skip_only_if_others_hold_the_gpus(why):
+    """Skip the test, but only if that's really why: the GPU nodes are up and taking jobs, and running jobs
+    hold GPUs. A drained, down or idle node fails the test instead (the advisor's review 7: otherwise a
+    drained node would make every GPU test skip and the weekly run report "passed")."""
+    nodes = subprocess.run(["sinfo", "-h", "-N", "-p", "gpu", "-o", "%n %T"], capture_output=True, text=True).stdout
+    states = dict(line.split() for line in nodes.splitlines() if len(line.split()) == 2)
+    busy = [n for n, s in states.items() if s in ("mixed", "allocated")]
+    if not busy:
+        raise AssertionError(f"a GPU job couldn't start, but no GPU node is busy: {states or 'no GPU nodes'}; {why}")
+    raise unittest.SkipTest(f"no free GPU ({', '.join(busy)} busy with running jobs): {why}")
+
+
 def skip_if_waiting_for_gpus(job):
-    """A submitted job that hasn't started: skip the test if it's waiting for GPUs other jobs hold."""
+    """A submitted job that hasn't started: skip the test if it's waiting for GPUs that running jobs hold."""
     reason = run(head(), f"squeue -h -j {job} -o %r").stdout.strip()
     if reason in ("Resources", "Priority"):
         run(head(), f"sudo scancel {job}")
-        raise unittest.SkipTest(f"job {job} is waiting for GPUs ({reason}): customers' jobs hold them")
+        skip_only_if_others_hold_the_gpus(f"job {job} waiting ({reason})")
 
 
 def as_customer(command, uid=PRETEND_CUSTOMER_UID):

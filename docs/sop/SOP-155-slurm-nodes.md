@@ -23,7 +23,12 @@ The node's hardware is in `config/nodes.yml`:
 
 A core and the memory beyond `gpu_slots` × the per-GPU memory (24 GB) are kept for the system (`CoreSpecCount`, `MemSpecLimit`).
 
-- **The node checks itself** (2026-11-28): slurmd runs `cluster-node-check` every 5 minutes (`HealthCheckProgram`). If the node has fewer GPUs than `gpu_count`, a GPU has fallen off the bus since boot, or `/scratch` isn't mounted with its quotas, it **drains the node** with the reason (`sinfo -R`): running jobs finish, nothing new starts, so customers never pay for a broken node. An admin looks, fixes (a fallen-off GPU needs a reboot), and resumes it: `sudo scontrol update nodename=douglas1 state=resume`. A job's own GPU errors (most Xid codes) don't count.
+- **The node checks itself** (2026-11-28): slurmd runs `cluster-node-check` every 5 minutes (`HealthCheckProgram`). If the node has fewer GPUs than `gpu_count`, a GPU has fallen off the bus since boot, or `/scratch` isn't mounted with its quotas, it **drains the node** with the reason (`sinfo -R`): running jobs finish, nothing new starts, so customers never pay for a broken node. It drains only after **3 bad checks in a row** (15 minutes), retries a failed `nvidia-smi` once, and never overwrites a drain an admin made. An admin looks, fixes what they can, then **acknowledges and resumes**:
+  - `sudo touch /etc/cluster/node-check.ack` on the node: kernel log lines from before now no longer count (a GPU that fell off the bus once doesn't drain the node again every 5 minutes)
+  - or `echo ACCEPT_GPUS=9 | sudo tee /etc/cluster/node-check.ack`: also run on with 9 GPUs until a reboot or repair (then delete the file)
+  - then `sudo scontrol update nodename=douglas1 state=resume`
+
+  A job's own GPU errors (most Xid codes) don't count.
 
 ## When
 - A new GPU node, after its OS, driver (SOP-111) and storage (SOP-130) are in place.

@@ -94,6 +94,12 @@ class Slurmd(unittest.TestCase):
                 self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
                 self.assertIn("WOULD DRAIN: cluster-node-check: only", r.stdout)
 
+    def test_the_node_health_check_is_on_slurmds_schedule_and_not_draining(self):
+        for node in NODES:
+            with self.subTest(node=node):
+                self.assertNotIn("cluster-node-check", run(HEAD, f"sinfo -h -n {node} -o '%E'").stdout,
+                                 "the node check has drained the node: see sinfo -R, SOP-155")
+
     def test_node_is_up_with_all_its_gpus(self):
         usable = {"idle", "mixed", "allocated"}
         for node in NODES:

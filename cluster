@@ -172,7 +172,9 @@ def cmd_test(args, log):
             text = f.read()
         summary = [line for line in text.splitlines() if line.startswith(("FAIL:", "ERROR:", "Ran ", "OK", "FAILED"))
                    or "skipped" in line]
-        sent, why = mail.send(("weekly tests passed" if passed else "weekly tests FAILED") + f" ({log.when[:10]})",
+        skipped = sum(int(n) for n in re.findall(r"skipped=(\d+)", text))
+        sent, why = mail.send(("weekly tests passed" if passed else "weekly tests FAILED")
+                              + (f", {skipped} skipped" if skipped else "") + f" ({log.when[:10]})",
                               "\n".join(summary) + f"\n\nThe whole log: {log.path}\n")
         log.say("Results mailed." if sent else f"Results not mailed: {why}")
     return EXIT_OK if passed else EXIT_FAILED
@@ -449,7 +451,13 @@ def health_alert(results, lines, now=None):
     state = _alert_state()
     failing = {f"{area}: {check}": detail for area, check, ok, detail in results if not ok}
     reported, last = state["reported"], state["last"]
-    confirmed = {k: v for k, v in failing.items() if k in last}            # failing now and last time
+    history = state.get("history", {})                                     # each check's last 8 runs, 1 = failed
+    for k in set(history) | set(failing):
+        history[k] = (history.get(k, []) + [1 if k in failing else 0])[-8:]
+    history = {k: h for k, h in history.items() if any(h)}
+    state["history"] = history
+    # failing now and last time, or now and in at least 4 of the last 8 (one that fails every other run)
+    confirmed = {k: v for k, v in failing.items() if k in last or sum(history.get(k, [])) >= 4}
     gone = [k for k in reported if k not in failing and k not in last]     # passing now and last time
     new = sorted(k for k in confirmed if k not in reported)
     daily = now.hour >= 8 and state.get("daily") != now.date().isoformat()

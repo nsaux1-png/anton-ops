@@ -62,6 +62,7 @@
     home: /cluster/software/.build
     create_home: false
     password: "!!"
+  register: build_user
 
 - name: Build folder (the build user's only)
   ansible.builtin.file:
@@ -70,3 +71,4 @@
     owner: cluster-swbuild
     group: root
     mode: "0700"
+  when: not (ansible_check_mode and build_user is changed)   # a preview: the user doesn't exist yet
