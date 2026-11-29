@@ -128,3 +128,13 @@
   loop_control:
     label: "{{ item.key }}: {{ item.value }} GiB"
   when: not (ansible_check_mode and scratch_remount)
+
+# Any UID without a limit of its own (not a customer user; root is never limited) gets a small one, as a second
+# layer behind "no sub-UID ranges" (role accounts).
+- name: A small default limit on /scratch for every other UID
+  community.general.xfs_quota:
+    type: user
+    bhard: 1g
+    mountpoint: /scratch
+    state: present
+  when: not (ansible_check_mode and scratch_remount)

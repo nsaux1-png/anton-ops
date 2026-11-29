@@ -3,13 +3,29 @@ slurm_cluster_name: main
 slurm_user_uid: 450                # the same "slurm" system user on every machine
 slurm_srun_ports: 60001-63000      # interactive jobs (srun) connect back to the login node on these
 slurm_default_partition: gpu
-slurm_gpu_partitions: [gpu]
+# The job tiers (slurm-design.md section 7): four partitions on the same GPUs. Each one's price multiplier is
+# in config/rates.yml (tiers:), and goes into the partition's billing weights. A higher priority_tier stops
+# (preempts) jobs in a lower one; within a tier, a higher job_factor goes first in the queue.
+slurm_partitions:
+  - {name: gpu-low, priority_tier: 1, job_factor: 1, max_time: 7-00:00:00, preempt: true}
+  - {name: gpu, priority_tier: 2, job_factor: 1, max_time: 7-00:00:00}
+  - {name: gpu-debug, priority_tier: 2, job_factor: 2, max_time: "02:00:00", qos: part-gpu-debug}
+  - {name: gpu-high, priority_tier: 2, job_factor: 3, max_time: 7-00:00:00, qos: part-gpu-high}
+slurm_preempt_grace_seconds: 600   # a preempted job gets SIGTERM, then 10 minutes, then SIGKILL; then requeued
+# The tiers' queue limits (cluster-slurm-accounts makes these QOS; a job over one is refused at submission).
+slurm_partition_qos:
+  part-gpu-high:                   # high priority: at most one job per GPU in the queue in all (the user,
+    GrpSubmit: "{{ groups['gpu_nodes'] | map('extract', hostvars, 'gpu_count') | sum }}"   # 2026-11-27)
+    MaxSubmitPU: 3                 # and 3 per user, so one user can't take every slot
+  part-gpu-debug:                  # quick tests: 1 GPU per job, 1 job per user, 2 GPUs in all, 2 hours
+    MaxSubmitPU: 1
+    GrpTRES: 2
+    MaxTRES: 1
 slurm_max_time: 7-00:00:00         # plan D23
 slurm_default_time: "01:00:00"
 slurm_cpus_per_gpu: 10             # hardware threads, i.e. 5 cores (design Q4)
 slurm_mem_per_gpu_mb: 24576        # 24 GB: douglas1 stays at 10 GPUs (2026-10-22); was 20 GB sized for 11
 slurm_billing_units_per_gpu: 10    # one GPU's full share is 10 billing units (rates.yml units_per_gpu)
-slurm_max_queued_jobs: 500         # per user
 
 # Packages from our build (SOP-151), by machine role.
 slurm_head_packages: [slurm, slurm-perlapi, slurm-slurmctld, slurm-slurmdbd, slurm-contribs]

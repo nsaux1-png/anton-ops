@@ -17,6 +17,7 @@ TAG=cluster-scratch
 CONF=/etc/cluster/scratch.conf
 STATE=/run/cluster-scratch
 BASE=/scratch/slurm
+NO_GPU_GIB=10
 
 say() { logger -t "$TAG" -- "$*"; }
 
@@ -38,13 +39,18 @@ start() {
         say "job $JOB: no folder $DIR; no job limit"
         return
     fi
-    local tres gpus
-    tres=$(scontrol show job "$JOB" -o 2>/dev/null | grep -o 'TRES=[^ ]*' | head -1)
-    gpus=$(grep -o 'gres/gpu=[0-9]*' <<<"$tres" | head -1 | cut -d= -f2)
-    if ! [[ "${gpus:-}" =~ ^[1-9][0-9]*$ ]]; then
-        say "job $JOB: can't tell how many GPUs it holds ('$tres'); no job limit (the user quota still holds)"
+    # What the job was given (AllocTRES), not what it asked for. A timeout well inside CloneNSScript_Wait (30 s):
+    # a hung controller must not make Slurm count this script as failed.
+    local tres gpus gib
+    tres=$(timeout 15 scontrol show job "$JOB" -o 2>/dev/null | grep -o 'AllocTRES=[^ ]*' | head -1)
+    if [ -z "$tres" ]; then
+        say "job $JOB: can't read what it was given from Slurm; no job limit (the user quota still holds)"
         return
     fi
+    gpus=$(grep -o 'gres/gpu=[0-9]*' <<<"$tres" | head -1 | cut -d= -f2)
+    gpus=${gpus:-0}
+    # GPU nodes take GPU jobs only (job_submit.lua), but a job without GPUs still gets a small limit.
+    gib=$(( gpus > 0 ? GIB_PER_GPU * gpus : NO_GPU_GIB ))
     # A random project ID, not the job ID: job IDs are easy to guess, and a user could otherwise put their files
     # in another job's project to fill its limit. 1..2^31-1, and not one in use.
     local id i
@@ -56,8 +62,8 @@ start() {
     echo "$id" > "$STATE/$JOB"
     chmod 0600 "$STATE/$JOB"
     if xfs_quota -x -c "project -s -p $DIR $id" /scratch >/dev/null 2>&1 \
-        && xfs_quota -x -c "limit -p bhard=$(( GIB_PER_GPU * gpus ))g $id" /scratch; then
-        say "job $JOB: $DIR limited to $(( GIB_PER_GPU * gpus )) GiB ($gpus GPU(s)), project $id"
+        && xfs_quota -x -c "limit -p bhard=${gib}g $id" /scratch; then
+        say "job $JOB: $DIR limited to $gib GiB ($gpus GPU(s)), project $id"
     else
         say "job $JOB: setting the project limit failed; the user quota still holds"
     fi

@@ -83,7 +83,45 @@ def check_rates(rates):
                     found.append(f"{where}: prices can't be negative")
             except BillingError as e:
                 found.append(f"{where}: {e}")
+    found += _tier_problems(rates)
     return found
+
+
+def _tier_problems(rates):
+    """tiers: a price multiplier for every partition, which Slurm's billing weights carry: units_per_gpu x the
+    multiplier must be a whole number of units, and more than 0."""
+    from decimal import Decimal, InvalidOperation
+    found = []
+    tiers = rates.get("tiers")
+    partitions = rates.get("partitions") or {}
+    if not isinstance(tiers, dict):
+        return ["tiers: needs a price multiplier for each partition (gpu: 1, ...)"]
+    for partition in partitions:
+        if partition not in tiers:
+            found.append(f"tiers: no multiplier for partition {partition}")
+    for partition, multiplier in tiers.items():
+        if partition not in partitions:
+            found.append(f"tiers: {partition} isn't in partitions:")
+            continue
+        try:
+            units = Decimal(str(multiplier)) * rates.get("units_per_gpu", 0)
+        except InvalidOperation:
+            found.append(f"tiers: {partition}'s multiplier must be a number")
+            continue
+        if units <= 0 or units != units.to_integral_value():
+            found.append(f"tiers: {partition}: units_per_gpu x {multiplier} must be a whole number of units, "
+                         f"more than 0 (Slurm counts whole units)")
+    return found
+
+
+def tier_gpu_hour(prices, rates):
+    """What a GPU-hour costs in each partition for a price list: the person's own GPU-hour price for the
+    partition's GPU model x the tier's multiplier. {partition: micro-credits}."""
+    out = {}
+    for partition, model in (rates.get("partitions") or {}).items():
+        units = int(round(float(rates["tiers"][partition]) * rates["units_per_gpu"]))
+        out[partition] = unit_hour_price(prices, rates, partition) * units
+    return out
 
 
 def default_prices_at(rates, when):

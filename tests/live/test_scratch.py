@@ -107,9 +107,11 @@ def user_limit_gib(user, node):
     hold at once (their limit, their company's if lower, at most the node's)."""
     for c in CONFIG["customers"].values():
         if user in (c.get("users") or {}):
-            gpus = [c["users"][user].get("max_gpus", CONFIG["defaults"]["max_gpus"]), int(var(node, "gpu_count"))]
-            if c.get("max_gpus") is not None:
-                gpus.append(c["max_gpus"])
+            u = c["users"][user]
+            own = u["max_gpus"] if "max_gpus" in u else c.get("max_gpus", CONFIG["defaults"]["max_gpus"])
+            gpus = [own, int(var(node, "gpu_count"))]
+            if c.get("company_max_gpus") is not None:
+                gpus.append(c["company_max_gpus"])
             return gib_per_gpu(node) * min(gpus) if min(gpus) > 0 else 1
     raise KeyError(user)
 
@@ -154,39 +156,73 @@ class Limits(unittest.TestCase):
                 self.assertEqual(r.returncode, 0, r.stderr)
                 self.assertEqual(r.stdout.split()[-1], f"{gib_per_gpu(node) * gpus}G")
 
-    def test_filling_a_job_past_its_limit_fails_and_another_customers_job_still_writes(self):
+    def test_the_job_limit_then_the_escape_then_the_user_quota(self):
+        """In one 1-GPU job of zz01, who may hold 2 GPUs: the job's limit (one GPU's worth) is below the user's
+        (two), so each step shows which limit fired. XFS reports a full project as "No space left on device"
+        and a full user quota as "Disk quota exceeded" (the advisor's review 4)."""
         node = NODES[0]
-        limit = gib_per_gpu(node)
+        job_gib, user_gib = gib_per_gpu(node), user_limit_gib(A, node)
+        self.assertGreaterEqual(user_gib, 2 * job_gib, "zz01 must be allowed more than one job's worth")
+        half = user_gib // 2 + 5
+        script = "; ".join([
+            f"fallocate -l {job_gib - 1}G /tmp/a && echo STEP1-OK",
+            "fallocate -l 2G /tmp/b 2>&1 | sed 's/^/STEP2 /'",            # past the job's limit
+            "rm -f /tmp/a /tmp/b",
+            "chattr -p 0 /tmp 2>&1 | sed 's/^/STEP3 /'; lsattr -pd /tmp | sed 's/^/STEP3 /'",   # the escape
+            f"fallocate -l {half}G /tmp/c && echo STEP4-OK",               # over the job's limit: the escape is real
+            f"fallocate -l {half}G /tmp/d 2>&1 | sed 's/^/STEP5 /'",        # past the user's own quota
+            "rm -f /tmp/c /tmp/d", "echo END"])
+        r = in_job_or_skip(self, A, script)
+        out = r.stdout
+        self.assertIn("END", out, r.stderr)
+        self.assertIn("STEP1-OK", out)
+        self.assertRegex(out, r"STEP2 .*No space left on device", "the job's own limit didn't fire")
+        self.assertRegex(out, r"STEP3 +0 +/tmp", "chattr -p 0 didn't take (the escape this test needs)")
+        self.assertIn("STEP4-OK", out, "past the job's limit after the escape: the user quota is what's left")
+        self.assertRegex(out, r"STEP5 .*Disk quota exceeded", "the user quota didn't hold")
+
+    def test_a_full_job_doesnt_stop_another_customers_job_writing(self):
+        node = NODES[0]
         tag = uuid.uuid4().hex[:8]
-        # The report goes in the job's own /tmp, which the node shows under /scratch/slurm/<job>/.<job>/_tmp.
-        script = (f"{{ fallocate -l {limit - 2}G /tmp/fill && echo FILLED-{tag}; "
-                  f"fallocate -l 4G /tmp/more 2>&1; echo DONE-{tag}; }} > /tmp/report-{tag} 2>&1; sleep 90")
+        script = (f"{{ fallocate -l {gib_per_gpu(node) - 1}G /tmp/fill && echo FILLED-{tag}; }} > /tmp/report-{tag} 2>&1; "
+                  f"sleep 120")
         job = None
         try:
-            r = as_user(ONE_GPU, f"sbatch --parsable --job-name=cluster-test --time=10 --gpus=1 "
-                                 f"--output=/dev/null --wrap {shlex.quote(script)}")
+            r = as_user(A, f"sbatch --parsable --job-name=cluster-test --time=10 --gpus=1 --output=/dev/null "
+                           f"--wrap {shlex.quote(script)}")
             job = r.stdout.strip().split(";")[0]
             if not wait_until(lambda: run(HEAD, f"squeue -h -j {job} -o %T").stdout.strip() == "RUNNING", 300):
                 self.skipTest("no free GPU within 5 minutes (customers' jobs)")
-            out = lambda: run(node, f"sudo cat /scratch/slurm/{job}/.{job}/_tmp/report-{tag}").stdout
-            self.assertTrue(wait_until(lambda: f"DONE-{tag}" in out(), 120), out())
-            self.assertIn(f"FILLED-{tag}", out())
-            self.assertIn("Disk quota exceeded", out())
+            report = lambda: run(node, f"sudo cat /scratch/slurm/{job}/.{job}/_tmp/report-{tag}").stdout
+            self.assertTrue(wait_until(lambda: f"FILLED-{tag}" in report(), 120), report())
             other = in_job_or_skip(self, B, "fallocate -l 2G /tmp/x && echo WROTE")
             self.assertIn("WROTE", other.stdout, other.stderr)
         finally:
             if job:
                 run(HEAD, f"sudo scancel {job}")
 
-    def test_changing_the_folders_project_still_meets_the_user_quota(self):
-        # A file's owner may change its project ID (the escape from the job's limit). The user quota holds:
-        # zz02 can hold 1 GPU, so it may use one GPU's worth in all.
-        node = NODES[0]
-        over = user_limit_gib(ONE_GPU, node) + 2
-        r = in_job_or_skip(self, ONE_GPU, "chattr -p 0 /tmp 2>&1 || xfs_io -c 'chproj 0' /tmp 2>&1; lsattr -pd /tmp; "
-                                          f"fallocate -l {over}G /tmp/big 2>&1; echo END")
-        self.assertIn("END", r.stdout, r.stderr)
-        self.assertIn("Disk quota exceeded", r.stdout)
+    def test_no_customer_has_spare_uids_to_give_files_to(self):
+        # With a sub-UID range, a customer could chown a file to an unlimited UID inside a user namespace.
+        users = [u for c in CONFIG["customers"].values() for u in (c.get("users") or {})]
+        for host in hosts():
+            for f in ("/etc/subuid", "/etc/subgid"):
+                with self.subTest(host=host, file=f):
+                    names = {line.split(":")[0] for line in run(host, f"cat {f}").stdout.splitlines() if line}
+                    self.assertEqual(names & set(users), set())
+            with self.subTest(host=host, file="/etc/login.defs"):
+                defs = run(host, "grep -E '^SUB_[UG]ID_COUNT' /etc/login.defs").stdout.split()
+                self.assertEqual(defs, ["SUB_UID_COUNT", "0", "SUB_GID_COUNT", "0"])
+        r = in_job_or_skip(self, A, "touch /tmp/x; unshare --user --map-auto --map-root-user chown 1 /tmp/x 2>&1; "
+                                    "stat -c 'OWNER %u' /tmp/x")
+        self.assertIn(f"OWNER {run(HEAD, f'id -u {A}').stdout.strip()}", r.stdout, "the file changed owner")
+
+    def test_any_other_uid_gets_a_small_default_limit(self):
+        for node in NODES:
+            with self.subTest(node=node):
+                report = run(node, "sudo xfs_quota -x -c 'report -u -b -N -n' /scratch").stdout
+                root = [line.split() for line in report.splitlines() if line.split()[:1] == ["#0"]]
+                self.assertTrue(root, report)
+                self.assertEqual(root[0][3], str(1024 * 1024), "the default limit is kept on UID 0's record")
 
     def test_the_jobs_limit_is_set_by_its_hook_and_cleared_when_it_ends(self):
         node = NODES[0]
@@ -207,7 +243,7 @@ class Limits(unittest.TestCase):
     def test_the_hook_reports_no_problems(self):
         for node in NODES:
             log = run(node, "sudo journalctl -t cluster-scratch --since -1day --no-pager -o cat").stdout
-            bad = [l for l in log.splitlines() if re.search(r"failed|no job limit|nothing done", l)]
+            bad = [l for l in log.splitlines() if re.search(r"failed|no job limit|nothing done|can't", l)]
             self.assertEqual(bad, [])
 
 

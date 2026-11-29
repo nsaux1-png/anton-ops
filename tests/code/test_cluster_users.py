@@ -274,6 +274,33 @@ class UserCommands(unittest.TestCase):
         self.assertIn("user kx47 (c4821): user's rates: storage is the company's price", r.stdout)
         self.assertEqual(self.box.calls_made(), [])
 
+    def test_limits_in_layers_from_the_command_line(self):
+        self.assertEqual(self.cluster("customer", "set", "c4821", "max_job_days", "3", "--yes").returncode, 0)
+        self.assertEqual(self.cluster("customer", "set", "c4821", "company_max_gpus", "8", "--yes").returncode, 0)
+        self.assertEqual(self.cluster("user", "set", "kx47", "max_running_jobs", "2", "--yes").returncode, 0)
+        info = json.loads(self.cluster("user", "show", "kx47", "--json").stdout)
+        self.assertEqual(info["limits"]["max_job_days"], {"value": 3, "from": "the company's"})
+        self.assertEqual(info["limits"]["max_running_jobs"], {"value": 2, "from": "the user's own"})
+        self.assertEqual(info["limits"]["max_queued_jobs"]["from"], "the default")
+        self.assertEqual(info["company_totals"]["company_max_gpus"], 8)
+        # "none" is no limit, where a limit can be none
+        self.assertEqual(self.cluster("user", "set", "kx47", "max_running_jobs", "none", "--yes").returncode, 0)
+        self.assertIsNone(self.customers()["c4821"]["users"]["kx47"]["max_running_jobs"])
+        r = self.cluster("user", "set", "kx47", "max_queued_jobs", "none", "--yes")
+        self.assertEqual(r.returncode, 2, r.stdout)
+        r = self.cluster("user", "set", "kx47", "max_job_days", "30", "--yes")
+        self.assertEqual(r.returncode, 2, r.stdout)
+        self.assertIn("1 to 7", r.stdout)
+
+    def test_customer_add_takes_the_company_total_by_its_own_name(self):
+        r = self.cluster("customer", "add", "--name", "Big Co", "--company-max-gpus", "6", "--yes")
+        self.assertEqual(r.returncode, 0, r.stdout)
+        new = [c for c in self.customers() if c not in ("c0001", "c4821")][0]
+        self.assertEqual(self.customers()[new]["company_max_gpus"], 6)
+        self.assertNotIn("max_gpus", self.customers()[new])
+        r = self.cluster("customer", "add", "--name", "Old Way", "--max-gpus", "6", "--yes")
+        self.assertNotEqual(r.returncode, 0, "the old flag, which meant the company's total, is gone, not reread")
+
     def test_listings(self):
         r = self.cluster("user", "list", "--json")
         self.assertEqual(r.returncode, 0, r.stderr)

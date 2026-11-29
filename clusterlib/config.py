@@ -35,9 +35,19 @@ KEY_RE = re.compile(r"^(ssh-ed25519|ssh-rsa|ecdsa-sha2-nistp(256|384|521)|sk-ssh
 STATUSES = ("active", "suspended", "removed")
 ROLES = ("user", "manager")
 
-CUSTOMER_FIELDS = {"name", "billing_email", "test", "storage_gb", "max_gpus", "rates", "discount_percent", "users"}
-USER_FIELDS = {"name", "email", "ssh_keys", "ssh_key_file", "status", "role", "max_gpus", "rates", "discount_percent"}
-DEFAULT_FIELDS = {"storage_gb", "max_gpus"}
+# Limits in layers (slurm-design.md section 7): each per-user limit has a cluster default, which a company's
+# setting overrides for its users, which a user's own setting overrides. Only admins set them. A company's
+# totals for all its users together have names of their own, so the two meanings can't be mixed up.
+LIMIT_KEYS = ("max_gpus", "max_queued_jobs", "max_running_jobs", "max_job_days")
+LIMITS_THAT_CAN_BE_NONE = {"max_running_jobs"}   # null: no limit
+COMPANY_TOTAL_KEYS = ("company_max_gpus", "company_max_queued_jobs", "company_max_running_jobs")   # null/absent: none
+MAX_JOB_DAYS = 7                                 # the partitions' longest (slurm_max_time, plan D23)
+BUILTIN_LIMITS = {"max_queued_jobs": 500, "max_running_jobs": None, "max_job_days": MAX_JOB_DAYS}   # if defaults: lacks one
+
+CUSTOMER_FIELDS = {"name", "billing_email", "test", "storage_gb", "rates", "discount_percent", "users",
+                   *LIMIT_KEYS, *COMPANY_TOTAL_KEYS}
+USER_FIELDS = {"name", "email", "ssh_keys", "ssh_key_file", "status", "role", "rates", "discount_percent", *LIMIT_KEYS}
+DEFAULT_FIELDS = {"storage_gb", *LIMIT_KEYS}
 
 
 class ConfigError(Exception):
@@ -131,8 +141,9 @@ def problems(config):
         found.append(f"defaults: unknown field '{key}'")
     if not _is_int(defaults.get("storage_gb"), 1):
         found.append("defaults: storage_gb must be a whole number of GB, at least 1")
-    if not _is_int(defaults.get("max_gpus"), 0):
+    if "max_gpus" not in defaults:
         found.append("defaults: max_gpus must be a whole number, 0 or more")
+    found += _limit_problems("defaults", defaults, LIMIT_KEYS)
 
     customers = config.get("customers")
     if not isinstance(customers, dict) or not customers:
@@ -163,8 +174,7 @@ def problems(config):
             found.append(f"{where}: c0001-c0099 are for test customers (set test: true or use another code)")
         if "storage_gb" in c and not _is_int(c["storage_gb"], 1):
             found.append(f"{where}: storage_gb must be a whole number of GB, at least 1")
-        if "max_gpus" in c and not _is_int(c["max_gpus"], 0):
-            found.append(f"{where}: max_gpus must be a whole number, 0 or more")
+        found += _limit_problems(where, c, LIMIT_KEYS + COMPANY_TOTAL_KEYS)
         users = c.get("users") or {}
         if not isinstance(users, dict):
             found.append(f"{where}: users must be a set of users")
@@ -195,9 +205,42 @@ def problems(config):
                 found.append(f"{uwhere}: status must be one of {', '.join(STATUSES)}")
             if u.get("role", "user") not in ROLES:
                 found.append(f"{uwhere}: role must be one of {', '.join(ROLES)}")
-            if "max_gpus" in u and not _is_int(u["max_gpus"], 0):
-                found.append(f"{uwhere}: max_gpus must be a whole number, 0 or more")
+            found += _limit_problems(uwhere, u, LIMIT_KEYS)
     return found
+
+
+def _limit_problems(where, fields, keys):
+    """Limits that are set (present) and wrong: whole numbers; job length 1 to MAX_JOB_DAYS days; null (no
+    limit) only for running jobs and company totals."""
+    found = []
+    for key in keys:
+        if key not in fields:
+            continue
+        value = fields[key]
+        if value is None and (key in LIMITS_THAT_CAN_BE_NONE or key in COMPANY_TOTAL_KEYS):
+            continue
+        if key == "max_job_days":
+            if not (_is_int(value, 1) and value <= MAX_JOB_DAYS):
+                found.append(f"{where}: max_job_days must be a whole number of days, 1 to {MAX_JOB_DAYS}")
+        elif not _is_int(value, 0):
+            found.append(f"{where}: {key} must be a whole number, 0 or more"
+                         + (" (or null: no limit)" if key in LIMITS_THAT_CAN_BE_NONE | set(COMPANY_TOTAL_KEYS) else ""))
+    return found
+
+
+def user_limits(config, code, user):
+    """A user's limits, each with where it comes from: {key: (value, "the user's own" | "the company's" |
+    "the default")}. None means no limit."""
+    defaults, company = config["defaults"], config["customers"][code]
+    out = {}
+    for key in LIMIT_KEYS:
+        if key in (user or {}):
+            out[key] = (user[key], "the user's own")
+        elif key in company:
+            out[key] = (company[key], "the company's")
+        else:
+            out[key] = (defaults[key] if key in defaults else BUILTIN_LIMITS[key], "the default")
+    return out
 
 
 def _key_problems(uwhere, username, u, is_test, seen_keys):
@@ -253,7 +296,7 @@ def accounts(config, uids):
             "gid": uids["groups"][code],
             "test": c.get("test", False),
             "storage_gb": c.get("storage_gb", defaults["storage_gb"]),
-            "max_gpus": c.get("max_gpus"),
+            **{key: c.get(key) for key in COMPANY_TOTAL_KEYS},
         })
         for username, u in sorted((c.get("users") or {}).items()):
             if username not in uids["users"]:
@@ -265,7 +308,7 @@ def accounts(config, uids):
                 "gid": uids["groups"][code],
                 "status": u.get("status", "active"),
                 "role": u.get("role", "user"),
-                "max_gpus": u.get("max_gpus", defaults["max_gpus"]),
+                **{key: value for key, (value, _) in user_limits(config, code, u).items()},
                 "test": c.get("test", False),
                 "ssh_keys": list(u.get("ssh_keys") or []),
                 "ssh_key_file": u.get("ssh_key_file"),
@@ -367,6 +410,8 @@ def format_uids(uids):
 #           name: ...   (8)
 
 def _yaml_value(value):
+    if value is None:
+        return "null"
     if isinstance(value, bool):
         return "true" if value else "false"
     if isinstance(value, int):
@@ -591,7 +636,7 @@ def scratch_limits(accounts_, gib_per_gpu, node_gpus):
     """{username: GiB} for each user's XFS user quota on a GPU node's /scratch (SOP-132): gib_per_gpu for
     each GPU they can hold at once there, which is their own GPU limit, their company's if lower, and never
     more than the node has. This is the boundary between customers; each job's own share is a project limit."""
-    company = {c["code"]: c.get("max_gpus") for c in accounts_["customers"]}
+    company = {c["code"]: c.get("company_max_gpus") for c in accounts_["customers"]}
     out = {}
     for u in accounts_["users"]:
         gpus = min(g for g in (u["max_gpus"], company.get(u["customer"]), node_gpus) if g is not None)

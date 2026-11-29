@@ -238,9 +238,71 @@ class Names(unittest.TestCase):
             self.assertGreater(int(code[1:]), cfg.TEST_CUSTOMER_MAX)
 
 
+class Limits(unittest.TestCase):
+    CONFIG = {"defaults": {"storage_gb": 150, "max_gpus": 4, "max_queued_jobs": 500, "max_running_jobs": None,
+                           "max_job_days": 7},
+              "customers": {"c4821": {"name": "Acme", "max_gpus": 6, "max_job_days": 3, "company_max_gpus": 8,
+                                      "users": {"kx47": {"name": "A", "email": "a@x", "max_gpus": 2,
+                                                         "max_running_jobs": 5, "ssh_keys": [KEY]},
+                                                "bt82": {"name": "B", "email": "b@x", "ssh_keys": [PHONE]}}},
+                            "c5000": {"name": "Other", "users": {"qr12": {"name": "Q", "email": "q@x",
+                                                                          "ssh_keys": [OTHER]}}}}}
+
+    def limits(self, code, user):
+        c = self.CONFIG["customers"][code]
+        return cfg.user_limits(self.CONFIG, code, c["users"][user])
+
+    def test_each_level_wins_over_the_one_below(self):
+        kx47 = self.limits("c4821", "kx47")
+        self.assertEqual(kx47["max_gpus"], (2, "the user's own"))
+        self.assertEqual(kx47["max_running_jobs"], (5, "the user's own"))
+        self.assertEqual(kx47["max_job_days"], (3, "the company's"))
+        self.assertEqual(kx47["max_queued_jobs"], (500, "the default"))
+        bt82 = self.limits("c4821", "bt82")
+        self.assertEqual(bt82["max_gpus"], (6, "the company's"))     # the company's per-user setting, not the default 4
+        self.assertEqual(bt82["max_running_jobs"], (None, "the default"))
+        qr12 = self.limits("c5000", "qr12")
+        self.assertEqual({k: v for k, (v, _) in qr12.items()},
+                         {"max_gpus": 4, "max_queued_jobs": 500, "max_running_jobs": None, "max_job_days": 7})
+
+    def test_accounts_carry_the_resolved_limits_and_the_company_totals(self):
+        uids = {"groups": {"c4821": 20001, "c5000": 20002}, "users": {"kx47": 10101, "bt82": 10102, "qr12": 10103}}
+        acc = cfg.accounts(self.CONFIG, uids)
+        users = {u["name"]: u for u in acc["users"]}
+        self.assertEqual((users["bt82"]["max_gpus"], users["bt82"]["max_job_days"]), (6, 3))
+        self.assertEqual(users["kx47"]["max_running_jobs"], 5)
+        customers = {c["code"]: c for c in acc["customers"]}
+        self.assertEqual(customers["c4821"]["company_max_gpus"], 8)
+        self.assertIsNone(customers["c5000"]["company_max_gpus"])
+
+    def test_an_older_defaults_block_gets_the_built_in_limits(self):
+        old = {"defaults": {"storage_gb": 150, "max_gpus": 4}, "customers": self.CONFIG["customers"]}
+        self.assertEqual(cfg.user_limits(old, "c5000", {})["max_queued_jobs"], (500, "the default"))
+        self.assertEqual(cfg.problems(old), [])
+
+    def test_bad_limits_are_refused(self):
+        import copy
+        for where, key, value, words in [("user", "max_job_days", 8, "1 to 7"), ("user", "max_job_days", 0, "1 to 7"),
+                                         ("user", "max_queued_jobs", None, "whole number"),
+                                         ("company", "company_max_gpus", -1, "whole number"),
+                                         ("user", "max_gpus", "lots", "whole number"),
+                                         ("defaults", "max_job_days", 30, "1 to 7")]:
+            with self.subTest(where=where, key=key, value=value):
+                c = copy.deepcopy(self.CONFIG)
+                target = (c["defaults"] if where == "defaults" else c["customers"]["c4821"] if where == "company"
+                          else c["customers"]["c4821"]["users"]["kx47"])
+                target[key] = value
+                self.assertTrue(any(words in p for p in cfg.problems(c)), cfg.problems(c))
+        self.assertEqual(cfg.problems(self.CONFIG), [])
+        ok = copy.deepcopy(self.CONFIG)
+        ok["customers"]["c4821"]["users"]["kx47"]["max_running_jobs"] = None      # null: no limit, allowed
+        ok["customers"]["c4821"]["company_max_queued_jobs"] = None
+        self.assertEqual(cfg.problems(ok), [])
+
+
 class ScratchLimits(unittest.TestCase):
     def test_each_users_scratch_limit_is_their_gpus_worth(self):
-        accounts = {"customers": [{"code": "c4821", "max_gpus": 3}, {"code": "c5000", "max_gpus": None}],
+        accounts = {"customers": [{"code": "c4821", "company_max_gpus": 3}, {"code": "c5000", "company_max_gpus": None}],
                     "users": [{"name": "kx47", "customer": "c4821", "max_gpus": 6},     # the company's 3 wins
                               {"name": "bt82", "customer": "c4821", "max_gpus": 1},
                               {"name": "qr12", "customer": "c5000", "max_gpus": 40},    # more than the node has
@@ -252,7 +314,9 @@ class ScratchLimits(unittest.TestCase):
         import yaml
         with open(os.path.join(cfg.REPO, "config", "nodes.yml")) as f:
             node = yaml.safe_load(f)["all"]["children"]["compute"]["children"]["gpu_nodes"]["hosts"]["douglas1"]
-        limits = cfg.scratch_limits(cfg.accounts(cfg.load(), cfg.load_uids()), node["scratch_gib_per_gpu"], node["gpu_count"])
+        config = cfg.load()
+        uids, _ = cfg.allocate(config, cfg.load_uids())       # users added since the last apply get IDs then
+        limits = cfg.scratch_limits(cfg.accounts(config, uids), node["scratch_gib_per_gpu"], node["gpu_count"])
         disk_gib = node["slurm_tmp_disk_mb"] * 10**6 / 2**30
         self.assertLessEqual(node["scratch_gib_per_gpu"] * node["gpu_count"], disk_gib)
         self.assertTrue(all(0 < g <= disk_gib for g in limits.values()), limits)

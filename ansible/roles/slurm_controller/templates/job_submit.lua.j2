@@ -12,7 +12,7 @@ On every partition, customers can't change a waiting job's size; they cancel and
 Slurm runs this while holding its locks, so it does no file or network access.
 ]]
 
-local GPU_PARTITIONS = { {{ slurm_gpu_partitions | map('regex_replace', '^(.*)$', '["\\1"] = true') | join(', ') }} }
+local GPU_PARTITIONS = { {{ slurm_partitions | map(attribute='name') | map('regex_replace', '^(.*)$', '["\\1"] = true') | join(', ') }} }
 local DEFAULT_PARTITION = "{{ slurm_default_partition }}"
 local CPUS_PER_GPU = {{ slurm_cpus_per_gpu }}
 local MEM_PER_GPU_MB = {{ slurm_mem_per_gpu_mb }}

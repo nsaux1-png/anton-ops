@@ -95,25 +95,34 @@ class Firewall(unittest.TestCase):
 
 class Accounts(unittest.TestCase):
     def assocs(self):
-        out = run(HEAD, "sudo sacctmgr -nP show assoc cluster=main format=account,user,grptres,maxtresperjob,maxsubmitjobs,maxjobs").stdout
+        out = run(HEAD, "sudo sacctmgr -nP show assoc cluster=main "
+                        "format=account,user,grptres,maxtresperjob,maxsubmitjobs,maxjobs,maxwall,grpsubmit,grpjobs").stdout
         return {(p[0], p[1]): p[2:] for p in (line.split("|") for line in out.splitlines())}
 
     def test_every_customer_is_an_account_and_every_user_has_their_limits(self):
+        """Each limit worked out here from customers.yml, layer by layer (the user's own, else the company's,
+        else the default), not by the code that sets them."""
         assocs = self.assocs()
-        defaults = CONFIG["defaults"]
+        defaults = dict({"max_queued_jobs": 500, "max_running_jobs": None, "max_job_days": 7}, **CONFIG["defaults"])
+        none = lambda v: "" if v is None else str(v)
         for code, c in CONFIG["customers"].items():
             with self.subTest(customer=code):
                 self.assertIn((code, ""), assocs)
-                if c.get("max_gpus") is not None:
-                    self.assertEqual(assocs[(code, "")][0], f"gres/gpu={c['max_gpus']}")
+                grp, _, _, _, _, grpsubmit, grpjobs = assocs[(code, "")]
+                gpus = c.get("company_max_gpus")
+                self.assertEqual(grp, "" if gpus is None else f"gres/gpu={gpus}")
+                self.assertEqual(grpsubmit, none(c.get("company_max_queued_jobs")))
+                self.assertEqual(grpjobs, none(c.get("company_max_running_jobs")))
             for name, u in (c.get("users") or {}).items():
                 with self.subTest(user=name):
-                    grp, per_job, max_submit, max_jobs = assocs[(code, name)]
-                    gpus = u.get("max_gpus", defaults["max_gpus"])
-                    self.assertEqual(grp, f"gres/gpu={gpus}")
-                    self.assertEqual(per_job, f"gres/gpu={gpus}")
+                    layer = lambda key: u[key] if key in u else c[key] if key in c else defaults[key]
+                    grp, per_job, max_submit, max_jobs, max_wall, _, _ = assocs[(code, name)]
+                    self.assertEqual(grp, f"gres/gpu={layer('max_gpus')}")
+                    self.assertEqual(per_job, f"gres/gpu={layer('max_gpus')}")
+                    self.assertEqual(max_wall, f"{layer('max_job_days')}-00:00:00")
                     if u.get("status", "active") == "active":
-                        self.assertEqual(max_submit, str(SLURM["slurm_max_queued_jobs"]))
+                        self.assertEqual(max_submit, str(layer("max_queued_jobs")))
+                        self.assertEqual(max_jobs, none(layer("max_running_jobs")))
                     else:
                         self.assertEqual((max_submit, max_jobs), ("0", "0"))
 

@@ -12,11 +12,16 @@
   ansible.builtin.command:
     cmd: "/usr/local/sbin/cluster-slurm-accounts{{ ' --check' if ansible_check_mode else '' }}"
     stdin: >-
-      {{ {'cluster': slurm_cluster_name, 'admins': slurm_admins, 'max_queued_jobs': slurm_max_queued_jobs,
-          'customers': accounts.customers | map('dict2items') | map('selectattr', 'key', 'in', ['code', 'max_gpus'])
+      {{ {'cluster': slurm_cluster_name, 'admins': slurm_admins,
+          'customers': accounts.customers | map('dict2items')
+                       | map('selectattr', 'key', 'in', ['code', 'company_max_gpus', 'company_max_queued_jobs',
+                                                         'company_max_running_jobs'])
                        | map('items2dict') | list,
-          'users': accounts.users | map('dict2items') | map('selectattr', 'key', 'in', ['name', 'customer', 'status', 'max_gpus'])
-                   | map('items2dict') | list} | to_json }}
+          'users': accounts.users | map('dict2items')
+                   | map('selectattr', 'key', 'in', ['name', 'customer', 'status', 'max_gpus', 'max_queued_jobs',
+                                                     'max_running_jobs', 'max_job_days'])
+                   | map('items2dict') | list,
+          'qos': slurm_partition_qos} | to_json }}
   register: account_changes
   changed_when: account_changes.stdout | length > 0
   check_mode: false

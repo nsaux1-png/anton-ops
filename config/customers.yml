@@ -11,7 +11,11 @@
 # - Usernames are two letters and two digits, picked at random by ./cluster user add.
 #   zz01-zz99 are test users. Real names and emails stay in this file; they're never put on the machines.
 # - storage_gb is the customer's total limit (all its users' home folders plus its project folder), in GiB.
-# - max_gpus: on a customer, the most GPUs all its users can hold at once; on a user, that user's limit.
+# - Limits, in layers: max_gpus, max_queued_jobs, max_running_jobs and max_job_days are each user's own
+#   limits. Each comes from the user's own setting, else their company's (set on the customer, for all its
+#   users), else defaults. The company's totals for all its users together are company_max_gpus,
+#   company_max_queued_jobs and company_max_running_jobs (none unless set). ./cluster user show <user> prints
+#   each limit and where it comes from.
 # - status: active (default), suspended (can't log in or run jobs; files kept) or removed.
 # - role: user (default) or manager (sees the whole customer's usage and charges).
 # - ssh_keys: the user's SSH public keys, one per device (laptop, phone). No key is shared between people.
@@ -21,14 +25,17 @@
 
 defaults:
   storage_gb: 150
-  max_gpus: 4
+  max_gpus: 4              # GPUs a user can hold at once
+  max_queued_jobs: 500     # a user's jobs waiting or running (an array of 100 counts as 100)
+  max_running_jobs: null   # a user's jobs running at once; null: no limit (their GPUs limit it)
+  max_job_days: 7          # a job's longest time limit, 1 to 7 days
 
 customers:
   c0001:
     name: Test customer 1
     test: true
     storage_gb: 1
-    max_gpus: 2
+    company_max_gpus: 2
     users:
       zz01:
         name: Test user 1 (manager)
@@ -56,13 +63,20 @@ customers:
         name: Test user 3
         email: test-zz03@localhost
         ssh_key_file: /etc/cluster/test-keys/zz03.pub
+      zz06:                          # tests/live/test_tiers.py: limits of its own, and room to fill the node
+        name: Test user 6 (limits)
+        email: test-zz06@localhost
+        ssh_key_file: /etc/cluster/test-keys/zz06.pub
+        max_gpus: 10
+        max_queued_jobs: 2
+        max_job_days: 1
 
   c0003:
     name: "Test customer 3"
     test: true
     billing_email: "test-c0003@localhost"
     storage_gb: 25
-    max_gpus: 2
+    company_max_gpus: 2
     users:
       zz05:
         name: "Test user 5"
@@ -74,7 +88,7 @@ customers:
     name: "Azulene Labs"
     billing_email: "nicolas@azulenelabs.com"
     storage_gb: 500
-    max_gpus: 10
+    company_max_gpus: 10
     users:
       nj95:
         name: "Nicolas Sawaya"

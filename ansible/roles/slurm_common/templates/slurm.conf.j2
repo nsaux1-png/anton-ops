@@ -65,8 +65,18 @@ PriorityMaxAge=7-0
 NodeName={{ node }} NodeAddr={{ h.cluster_ip }} CPUs={{ h.slurm_cpus }} Boards=1 SocketsPerBoard={{ h.slurm_sockets }} CoresPerSocket={{ h.slurm_cores_per_socket }} ThreadsPerCore={{ h.slurm_threads_per_core }} RealMemory={{ h.slurm_real_memory_mb }} TmpDisk={{ h.slurm_tmp_disk_mb | default(0) }} CoreSpecCount={{ h.slurm_core_spec_count }} MemSpecLimit={{ h.slurm_real_memory_mb - h.gpu_slots * slurm_mem_per_gpu_mb }} Gres=gpu{{ (':' ~ h.slurm_gpu_type) if h.slurm_gpu_type is defined else '' }}:{{ h.gpu_count }} State=UNKNOWN
 {% endfor %}
 
-# Partitions. Billing weights come from the per-GPU share, so a full share of any one of CPUs, memory or a
-# GPU is the same number of units (MAX_TRES bills the largest). The memory weight is rounded down, so a
-# share's memory never bills above its GPU: Slurm truncates the total to a whole number.
+# Partitions: the job tiers (slurm-design.md section 7), all on the same GPUs. Billing weights come from the
+# per-GPU share, so a full share of any one of CPUs, memory or a GPU is the same number of units (MAX_TRES bills
+# the largest), times the tier's price multiplier from config/rates.yml (tiers:): a GPU is 5 units in gpu-low,
+# 10 in gpu, 15 in gpu-high, so Slurm's credit limit and the bill both count the tier. Weights are rounded
+# down, so a share's memory never bills above its GPU: Slurm truncates the total to a whole number.
+# gpu-low (a lower PriorityTier) is preempted by the others: SIGTERM, GraceTime, SIGKILL, then requeued.
+PreemptType=preempt/partition_prio
+PreemptMode=REQUEUE
+PriorityWeightPartition=100000
+{% set tiers = (lookup('file', playbook_dir ~ '/../config/rates.yml') | from_yaml).tiers %}
 {% set mem_weight = ((slurm_billing_units_per_gpu * 1024 * 1000000 / slurm_mem_per_gpu_mb) | int) / 1000000 %}
-PartitionName=gpu Nodes={{ groups['gpu_nodes'] | sort | join(',') }} Default=YES MaxTime={{ slurm_max_time }} DefaultTime={{ slurm_default_time }} DefCpuPerGPU={{ slurm_cpus_per_gpu }} DefMemPerGPU={{ slurm_mem_per_gpu_mb }} TRESBillingWeights="CPU={{ slurm_billing_units_per_gpu // slurm_cpus_per_gpu }},Mem={{ mem_weight }}G,GRES/gpu={{ slurm_billing_units_per_gpu }}" State=UP
+{% for p in slurm_partitions %}
+{% set m = tiers[p.name] | float %}
+PartitionName={{ p.name }} Nodes={{ groups['gpu_nodes'] | sort | join(',') }} Default={{ 'YES' if p.name == slurm_default_partition else 'NO' }} MaxTime={{ p.max_time }} DefaultTime={{ slurm_default_time }} DefCpuPerGPU={{ slurm_cpus_per_gpu }} DefMemPerGPU={{ slurm_mem_per_gpu_mb }} PriorityTier={{ p.priority_tier }} PriorityJobFactor={{ p.job_factor }} PreemptMode={{ 'REQUEUE GraceTime=' ~ slurm_preempt_grace_seconds if p.preempt | default(false) else 'OFF' }}{{ (' QOS=' ~ p.qos) if p.qos is defined else '' }} TRESBillingWeights="CPU={{ '%.6f' | format((((slurm_billing_units_per_gpu // slurm_cpus_per_gpu) * m * 1000000) | int) / 1000000) }},Mem={{ '%.6f' | format(((mem_weight * m * 1000000) | int) / 1000000) }}G,GRES/gpu={{ (slurm_billing_units_per_gpu * m) | int }}" State=UP
+{% endfor %}

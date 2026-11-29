@@ -1,16 +1,22 @@
 #!/usr/bin/python3
-"""Slurm accounts, users and limits from config/customers.yml (SOP-154). Installed by Ansible
-(ansible/roles/slurm_accounts); tested by tests/code/test_slurm_accounts.py.
+"""Slurm accounts, users, limits and the job tiers' queue limits, from config/customers.yml (SOP-154).
+Installed by Ansible (ansible/roles/slurm_accounts); tested by tests/code/test_slurm_accounts.py.
 
 Reads what's wanted as JSON on stdin:
-  {"cluster": "main", "admins": ["papaya"], "max_queued_jobs": 500,
-   "customers": [{"code": "c0001", "max_gpus": 2}],
-   "users": [{"name": "zz01", "customer": "c0001", "status": "active", "max_gpus": 4}]}
+  {"cluster": "main", "admins": ["papaya"],
+   "customers": [{"code": "c0001", "company_max_gpus": 2, "company_max_queued_jobs": null,
+                  "company_max_running_jobs": null}],
+   "users": [{"name": "zz01", "customer": "c0001", "status": "active", "max_gpus": 4, "max_queued_jobs": 500,
+              "max_running_jobs": null, "max_job_days": 7}],
+   "qos": {"part-gpu-high": {"GrpSubmit": 10, "MaxSubmitPU": 3}}}
 
-Each customer is a Slurm account; each user has one association, in their customer's account:
-  - GPUs held at once and per job: GrpTRES / MaxTRESPerJob gres/gpu = the user's max_gpus
-  - a customer's max_gpus caps all its users together (GrpTRES on the account)
+Each user's limits are already resolved (user, then company, then defaults: clusterlib.config.user_limits).
+  - each user's association: GPUs at once and per job (GrpTRES / MaxTRESPerJob gres/gpu), jobs queued
+    (MaxSubmitJobs), jobs running (MaxJobs), a job's longest time limit (MaxWall)
+  - each customer's account: its totals for all its users together (GrpTRES gres/gpu, GrpSubmit, GrpJobs)
   - suspended and removed users can't submit or run anything (MaxSubmitJobs=0, MaxJobs=0)
+  - the job tiers' partition QOS (slurm-design.md section 7): e.g. at most 10 high-priority jobs queued or
+    running in all, and 3 per user. DenyOnLimit, so a job over a limit is refused when it's submitted.
 Admins get an association in the "admin" account and AdminLevel=Administrator.
 Nothing is ever deleted: a user who leaves keeps their records, blocked.
 
@@ -23,6 +29,7 @@ import sys
 
 ADMIN_ACCOUNT = "admin"
 UNLIMITED = -1
+QOS_FIELDS = ("GrpSubmit", "MaxSubmitPU", "GrpTRES", "MaxTRES")      # the partition QOS settings we manage
 
 
 def sacctmgr(*args):
@@ -41,9 +48,25 @@ def number(value):
     return int(value) if value not in ("", None) else UNLIMITED
 
 
+def days(wall):
+    """A MaxWall like "7-00:00:00" as whole days, or UNLIMITED."""
+    if not wall:
+        return UNLIMITED
+    d, _, rest = wall.partition("-") if "-" in wall else ("0", "", wall)
+    h, m, s = (int(x) for x in rest.split(":"))
+    if h or m or s:
+        return f"{wall} (not whole days)"
+    return int(d)
+
+
+def limit(value):
+    """null in customers.yml (no limit) as Slurm's -1; numbers as numbers (Ansible may template them as text)."""
+    return UNLIMITED if value is None else int(value)
+
+
 def read_current(cluster, run=sacctmgr):
     """What Slurm has now."""
-    current = {"clusters": set(), "accounts": set(), "account_gpus": {}, "users": {}, "admins": set()}
+    current = {"clusters": set(), "accounts": set(), "account_limits": {}, "users": {}, "admins": set(), "qos": {}}
     current["clusters"] = {line.strip() for line in run("show", "cluster", "format=cluster").splitlines() if line.strip()}
     current["accounts"] = {line.strip() for line in run("show", "account", "format=account").splitlines() if line.strip()}
     for line in run("show", "user", "format=user,adminlevel").splitlines():
@@ -52,16 +75,30 @@ def read_current(cluster, run=sacctmgr):
             if level == "Administrator":
                 current["admins"].add(user)
     for line in run("show", "assoc", f"cluster={cluster}",
-                    "format=account,user,grptres,maxtresperjob,maxsubmitjobs,maxjobs").splitlines():
+                    "format=account,user,grptres,maxtresperjob,maxsubmitjobs,maxjobs,maxwall,grpsubmit,grpjobs"
+                    ).splitlines():
         if not line.strip():
             continue
-        account, user, grptres, maxtres, maxsubmit, maxjobs = line.split("|")[:6]
+        f = (line.split("|") + [""] * 9)[:9]
+        account, user, grptres, maxtres, maxsubmit, maxjobs, maxwall, grpsubmit, grpjobs = f
         if not user:
-            current["account_gpus"][account] = gpu_limit(grptres)
+            current["account_limits"][account] = {"gpus": gpu_limit(grptres), "queued": number(grpsubmit),
+                                                  "running": number(grpjobs)}
         else:
             current["users"][(user, account)] = {"gpus": gpu_limit(grptres), "gpus_per_job": gpu_limit(maxtres),
-                                                 "max_submit": number(maxsubmit), "max_jobs": number(maxjobs)}
+                                                 "max_submit": number(maxsubmit), "max_jobs": number(maxjobs),
+                                                 "max_days": days(maxwall)}
+    for line in run("show", "qos", "format=name,grpsubmit,maxsubmitpu,grptres,maxtres,flags").splitlines():
+        if line.strip():
+            name, grpsubmit, maxsubmitpu, grptres, maxtres, flags = (line.split("|") + [""] * 6)[:6]
+            current["qos"][name] = {"GrpSubmit": number(grpsubmit), "MaxSubmitPU": number(maxsubmitpu),
+                                    "GrpTRES": gpu_limit(grptres), "MaxTRES": gpu_limit(maxtres),
+                                    "DenyOnLimit": "DenyOnLimit" in flags}
     return current
+
+
+def show(value):
+    return "no limit" if value == UNLIMITED else value
 
 
 def plan(want, current):
@@ -71,17 +108,37 @@ def plan(want, current):
     if cluster not in current["clusters"]:
         steps.append((f"add cluster {cluster}", ["add", "cluster", cluster]))
 
-    accounts = [(ADMIN_ACCOUNT, UNLIMITED)] + [(c["code"], c.get("max_gpus")) for c in want["customers"]]
-    for code, max_gpus in accounts:
-        limit = UNLIMITED if max_gpus is None else max_gpus
+    # The tiers' partition QOS come first: slurm.conf names them, and they must exist when slurmctld reads it.
+    for name, settings in sorted((want.get("qos") or {}).items()):
+        wanted = {k: limit(settings.get(k)) for k in QOS_FIELDS}
+        if name not in current["qos"]:
+            steps.append((f"add QOS {name}", ["add", "qos", name]))
+            have = {k: UNLIMITED for k in QOS_FIELDS} | {"DenyOnLimit": False}
+        else:
+            have = current["qos"][name]
+        if any(have[k] != wanted[k] for k in QOS_FIELDS) or not have["DenyOnLimit"]:
+            changes = ", ".join(f"{k} {show(have[k])} -> {show(wanted[k])}" for k in QOS_FIELDS if have[k] != wanted[k])
+            steps.append((f"QOS {name}: {changes or 'refuse jobs over a limit when submitted'}",
+                          ["modify", "qos", "where", f"name={name}", "set", "Flags=DenyOnLimit",
+                           f"GrpSubmitJobs={wanted['GrpSubmit']}", f"MaxSubmitJobsPerUser={wanted['MaxSubmitPU']}",
+                           f"GrpTRES=gres/gpu={wanted['GrpTRES']}", f"MaxTRESPerJob=gres/gpu={wanted['MaxTRES']}"]))
+
+    accounts = [{"code": ADMIN_ACCOUNT}] + want["customers"]
+    for c in accounts:
+        code = c["code"]
+        wanted = {"gpus": limit(c.get("company_max_gpus")), "queued": limit(c.get("company_max_queued_jobs")),
+                  "running": limit(c.get("company_max_running_jobs"))}
         if code not in current["accounts"]:
             steps.append((f"add account {code}", ["add", "account", code, f"Cluster={cluster}",
                                                    f"Description={'admins' if code == ADMIN_ACCOUNT else 'customer'}",
                                                    f"Organization={code}"]))
-        if current["account_gpus"].get(code, UNLIMITED) != limit:
-            steps.append((f"account {code}: GPUs at once -> {'no limit' if limit == UNLIMITED else limit}",
+        have = current["account_limits"].get(code, {"gpus": UNLIMITED, "queued": UNLIMITED, "running": UNLIMITED})
+        if have != wanted:
+            changes = ", ".join(f"{k} {show(have[k])} -> {show(wanted[k])}" for k in wanted if have[k] != wanted[k])
+            steps.append((f"account {code}: company totals: {changes}",
                           ["modify", "account", "where", f"name={code}", f"cluster={cluster}", "set",
-                           f"GrpTRES=gres/gpu={limit}"]))
+                           f"GrpTRES=gres/gpu={wanted['gpus']}", f"GrpSubmitJobs={wanted['queued']}",
+                           f"GrpJobs={wanted['running']}"]))
 
     for admin in want["admins"]:
         if (admin, ADMIN_ACCOUNT) not in current["users"]:
@@ -95,21 +152,23 @@ def plan(want, current):
         key = (u["name"], u["customer"])
         active = u["status"] == "active"
         wanted = {"gpus": u["max_gpus"], "gpus_per_job": u["max_gpus"],
-                  "max_submit": want["max_queued_jobs"] if active else 0,
-                  "max_jobs": UNLIMITED if active else 0}
+                  "max_submit": u["max_queued_jobs"] if active else 0,
+                  "max_jobs": limit(u.get("max_running_jobs")) if active else 0,
+                  "max_days": u["max_job_days"]}
         have = current["users"].get(key)
         if have is None:
             steps.append((f"add user {u['name']} to {u['customer']}",
                           ["add", "user", u["name"], f"Account={u['customer']}", f"DefaultAccount={u['customer']}",
                            f"Cluster={cluster}"]))
-            have = {"gpus": UNLIMITED, "gpus_per_job": UNLIMITED, "max_submit": UNLIMITED, "max_jobs": UNLIMITED}
+            have = {k: UNLIMITED for k in wanted}
         if have != wanted:
-            changes = ", ".join(f"{k} {have[k]} -> {wanted[k]}" for k in wanted if have[k] != wanted[k])
+            changes = ", ".join(f"{k} {show(have[k])} -> {show(wanted[k])}" for k in wanted if have[k] != wanted[k])
             steps.append((f"user {u['name']} ({u['customer']}): {changes}",
                           ["modify", "user", "where", f"name={u['name']}", f"account={u['customer']}",
                            f"cluster={cluster}", "set", f"GrpTRES=gres/gpu={wanted['gpus']}",
                            f"MaxTRESPerJob=gres/gpu={wanted['gpus_per_job']}",
-                           f"MaxSubmitJobs={wanted['max_submit']}", f"MaxJobs={wanted['max_jobs']}"]))
+                           f"MaxSubmitJobs={wanted['max_submit']}", f"MaxJobs={wanted['max_jobs']}",
+                           f"MaxWall={wanted['max_days']}-00:00:00"]))
     return steps
 
 

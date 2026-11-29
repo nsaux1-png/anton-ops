@@ -14,7 +14,8 @@ UTC = datetime.timezone.utc
 T0 = datetime.datetime(2026, 11, 1, tzinfo=UTC)
 RATES = {
     "units_per_gpu": 10,
-    "partitions": {"gpu": "rtx5070ti"},
+    "partitions": {"gpu": "rtx5070ti", "gpu-low": "rtx5070ti", "gpu-high": "rtx5070ti"},
+    "tiers": {"gpu": 1, "gpu-low": 0.5, "gpu-high": 1.5},
     "prices": [
         {"from": datetime.date(2026, 10, 1), "gpu_hour": {"rtx5070ti": "0.50"}, "cpu_core_hour": "0.02",
          "storage_gb_month": "0.05"},
@@ -136,6 +137,24 @@ class Prices(unittest.TestCase):
                 with self.assertRaisesRegex(b.BillingError, words):
                     b.customer_prices(d, {}, user)
 
+    def test_tiers_are_checked(self):
+        self.assertEqual(b.check_rates(RATES), [])
+        for tiers, words in [(None, "needs a price multiplier"), ({"gpu": 1, "gpu-low": 0.5}, "no multiplier for partition gpu-high"),
+                             (dict(RATES["tiers"], **{"gpu-low": 0.55}), "whole number of units"),
+                             (dict(RATES["tiers"], **{"gpu-low": 0}), "more than 0"),
+                             (dict(RATES["tiers"], **{"gpu-x": 2}), "gpu-x isn't in partitions"),
+                             (dict(RATES["tiers"], **{"gpu-low": "half"}), "must be a number")]:
+            with self.subTest(tiers=tiers):
+                bad = dict(RATES, tiers=tiers)
+                self.assertTrue(any(words in p for p in b.check_rates(bad)), b.check_rates(bad))
+
+    def test_a_tier_multiplies_each_persons_own_price(self):
+        d = b.default_prices_at(RATES, T0)
+        own = b.customer_prices(d, {"discount_percent": 20}, {"rates": {"gpu_hour.rtx5070ti": "0.30"}})
+        self.assertEqual(b.tier_gpu_hour(own, RATES), {"gpu": 300_000, "gpu-low": 150_000, "gpu-high": 450_000})
+        company = b.customer_prices(d, {"discount_percent": 20})
+        self.assertEqual(b.tier_gpu_hour(company, RATES), {"gpu": 400_000, "gpu-low": 200_000, "gpu-high": 600_000})
+
     def test_unit_prices(self):
         p = b.default_prices_at(RATES, T0)
         self.assertEqual(b.unit_hour_price(p, RATES, "gpu"), 50_000)    # 0.50 per GPU-hour / 10 units
@@ -144,19 +163,44 @@ class Prices(unittest.TestCase):
 
 
 class UnitsAgreeWithSlurm(unittest.TestCase):
-    def test_rates_and_slurm_count_a_gpus_share_as_the_same_units(self):
-        """rates.yml prices a GPU's share as units_per_gpu billing units; Slurm's billing weights are built from
-        slurm_billing_units_per_gpu. If they differed, every job would be charged wrongly."""
-        import os
+    def setUp(self):
         import yaml
         repo = os.path.dirname(os.path.dirname(os.path.dirname(os.path.realpath(__file__))))
         with open(os.path.join(repo, "config", "rates.yml")) as f:
-            rates = yaml.safe_load(f)
+            self.rates = yaml.safe_load(f)
         with open(os.path.join(repo, "ansible", "roles", "slurm_common", "defaults", "main.yml")) as f:
-            slurm = yaml.safe_load(f)
-        self.assertEqual(rates["units_per_gpu"], slurm["slurm_billing_units_per_gpu"])
-        self.assertEqual(slurm["slurm_billing_units_per_gpu"] % slurm["slurm_cpus_per_gpu"], 0,
+            self.slurm = yaml.safe_load(f)
+
+    def test_rates_and_slurm_count_a_gpus_share_as_the_same_units(self):
+        """rates.yml prices a GPU's share as units_per_gpu billing units; Slurm's billing weights are built from
+        slurm_billing_units_per_gpu. If they differed, every job would be charged wrongly."""
+        self.assertEqual(self.rates["units_per_gpu"], self.slurm["slurm_billing_units_per_gpu"])
+        self.assertEqual(self.slurm["slurm_billing_units_per_gpu"] % self.slurm["slurm_cpus_per_gpu"], 0,
                          "the CPU weight must come out a whole number")
+        self.assertEqual(b.check_rates(self.rates), [])
+
+    def test_every_slurm_partition_has_a_price_and_a_tier_and_no_others(self):
+        names = [p["name"] for p in self.slurm["slurm_partitions"]]
+        self.assertEqual(sorted(names), sorted(self.rates["partitions"]))
+        self.assertEqual(sorted(names), sorted(self.rates["tiers"]))
+        self.assertIn(self.slurm["slurm_default_partition"], names)
+        self.assertEqual(self.rates["tiers"][self.slurm["slurm_default_partition"]], 1, "the default is the 1x tier")
+
+    def test_the_low_tier_is_the_only_one_that_can_be_stopped_and_the_cheapest(self):
+        parts = {p["name"]: p for p in self.slurm["slurm_partitions"]}
+        preemptible = [n for n, p in parts.items() if p.get("preempt")]
+        self.assertEqual(preemptible, ["gpu-low"])
+        self.assertLess(parts["gpu-low"]["priority_tier"], min(p["priority_tier"] for n, p in parts.items() if n != "gpu-low"))
+        self.assertEqual(min(self.rates["tiers"], key=lambda n: self.rates["tiers"][n]), "gpu-low")
+
+    def test_the_high_tier_queue_holds_at_most_one_job_per_gpu(self):
+        import yaml
+        repo = os.path.dirname(os.path.dirname(os.path.dirname(os.path.realpath(__file__))))
+        with open(os.path.join(repo, "config", "nodes.yml")) as f:
+            nodes = yaml.safe_load(f)["all"]["children"]["compute"]["children"]["gpu_nodes"]["hosts"]
+        qos = self.slurm["slurm_partition_qos"]["part-gpu-high"]
+        self.assertIn("gpu_count", qos["GrpSubmit"])                      # worked out from the nodes, not typed in
+        self.assertEqual(sum(n["gpu_count"] for n in nodes.values()), 10)
 
 
 class JobCosts(unittest.TestCase):

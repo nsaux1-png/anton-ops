@@ -23,8 +23,9 @@ NO_VAL16 = 65534
 def render():
     """The template with its settings filled in (the same values Ansible uses)."""
     out = TEMPLATE
-    partitions = ", ".join(f'["{p}"] = true' for p in SETTINGS["slurm_gpu_partitions"])
-    expression = "{{ slurm_gpu_partitions | map('regex_replace', '^(.*)$', '[\"\\\\1\"] = true') | join(', ') }}"
+    partitions = ", ".join(f'["{p["name"]}"] = true' for p in SETTINGS["slurm_partitions"])
+    expression = ("{{ slurm_partitions | map(attribute='name') | map('regex_replace', '^(.*)$', '[\"\\\\1\"] = true') "
+                  "| join(', ') }}")
     assert expression in out, "the partitions expression in the template changed; update this test"
     out = out.replace(expression, partitions)
     for name in ("slurm_default_partition", "slurm_cpus_per_gpu", "slurm_mem_per_gpu_mb", "slurm_user_uid"):

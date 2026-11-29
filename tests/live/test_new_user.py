@@ -192,7 +192,7 @@ class CommonMistakes(unittest.TestCase):
         self.assertRefused(self.submit("--gpus=1 --mem=0"), "--mem=0")
 
     def test_more_gpus_than_the_company_may_hold(self):
-        too_many = CUSTOMER["max_gpus"] + 1
+        too_many = CUSTOMER["company_max_gpus"] + 1
         r = self.submit(f"--gpus={too_many} --time=5")
         if r.returncode == 0:
             job = r.stdout.strip().split(";")[0]

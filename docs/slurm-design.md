@@ -164,7 +164,7 @@ In practice each GPU's share has to be whole cores, because two customers never 
 - **GPU nodes run GPU jobs only:** a job in `gpu` must ask for at least one GPU. Otherwise a CPU-only job could take the cores and memory and leave GPUs that nobody can use.
 - **Billing safety net:** `PriorityFlags=MAX_TRES` bills a job for the **largest share of the node** it holds, whether that's GPUs, cores or memory. With the fixed size per GPU this just equals the GPU count. It matters if we loosen the size later, and on CPU nodes: 1 core with all the RAM is billed as the whole node.
 - **Other limits** (from `customers.yml`): GPUs held at once per user and per customer, maximum job length (plan D23: 7 days, 1 hour default), and a cap on queued jobs per user.
-- **Limits in layers (requirement, the user 2026-11-27; design proposed, not built):** every per-user limit has a cluster default, which a company setting overrides, which a user setting overrides. Only admins set them, in `customers.yml` through `./cluster`; customers can't.
+- **Limits in layers (requirement, the user 2026-11-27; built 2026-11-28, SOP-154):** every per-user limit has a cluster default, which a company setting overrides, which a user setting overrides. Only admins set them, in `customers.yml` through `./cluster`; customers can't.
   - **Today it doesn't work that way** (checked 2026-11-27):
     - A user's GPU limit falls back to the cluster default (4) and skips the company: a company's `max_gpus` is only the company's total.
     - The queued-jobs cap (500 per user) is one Ansible variable for everyone and can't be set per company or user.
@@ -177,7 +177,7 @@ In practice each GPU's share has to be whole cores, because two customers never 
   - Tests: every level wins over the one below; a company total caps users who'd each be allowed more; the live limits match the file; the 501st job is refused with a clear message; existing customers keep exactly the limits they have now.
 - **CPU nodes (later):** a default and maximum memory per core, billed with the same largest-share rule.
 
-### Job tiers (proposal, 2026-11-27, not decided)
+### Job tiers (built 2026-11-28: the user, "go go go, implement the plan")
 Today there's one partition, `gpu`, and every job is equal apart from fair share and waiting time. Proposed: four tiers on the same GPUs, each its own partition. **A tier is a multiplier on the customer's normal price** (the user, 2026-11-27), not a price of its own, so it applies to every GPU model, every customer's own prices and discounts, and any future price change.
 
 | Tier | Partition | Price multiplier | Limits | Can be stopped by |
@@ -189,7 +189,7 @@ Today there's one partition, `gpu`, and every job is equal apart from fair share
 
 - **How:** low gets a lower `PriorityTier`, so the others preempt it (`PreemptType=preempt/partition_prio`). Normal, debug and high share a tier, so high and debug go first in the queue (a higher partition priority factor) but never stop a normal job. The cap on high is a partition QOS with `GrpSubmitJobs=10`. The customer's own QOS keeps its credit limit, because a partition QOS adds to the job's QOS and doesn't replace it.
 - **Preempted jobs:** `SIGTERM`, then 10 minutes (`GraceTime=600`), then `SIGKILL`. The job is requeued (`PreemptMode=REQUEUE`) and starts again when a GPU is free, so it should resume from a checkpoint. The minutes it ran are charged at the low tier's multiplier.
-- **Code changes:** `rates.yml` gets a `tiers:` list of partition → multiplier (`gpu-low: 0.5`, `gpu: 1`, `gpu-debug: 1`, `gpu-high: 1.5`). Billing charges the customer's GPU-hour price × the tier's multiplier, and the credit limit uses the largest multiplier, so no tier can overspend. The guide gets a section on choosing a tier and handling `SIGTERM`. Tests: each tier charges price × multiplier, including with a customer discount; a low job is preempted, gets `SIGTERM` and 10 minutes, and is requeued; high never stops normal; the 11th high job is refused; debug's limits.
+- **As built (2026-11-28), simpler than proposed:** `rates.yml`'s `tiers:` multipliers go into each partition's Slurm billing weights (a GPU is 5 units in `gpu-low`, 10 in `gpu`, 15 in `gpu-high`). So the bill counts the tier through the units Slurm records, every person's own price applies unchanged, and Slurm's credit limit is exact for every tier: the proposal's "credit limit at the largest multiplier" would have kept customers from spending the last third of their credit on normal jobs. The per-user cap on high jobs is one setting for everyone (3), not a layered limit: Slurm can't layer it without a second association per user. Tests: `tests/live/test_tiers.py`. The guide gets a section on choosing a tier and handling `SIGTERM`. Tests: each tier charges price × multiplier, including with a customer discount; a low job is preempted, gets `SIGTERM` and 10 minutes, and is requeued; high never stops normal; the 11th high job is refused; debug's limits.
 
 ## 8. What's recorded for each job
 **In Slurm's accounting (kept forever):**

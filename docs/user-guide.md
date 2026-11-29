@@ -69,7 +69,20 @@ Submit it with `sbatch train.sh`. Other useful commands:
 
 A waiting job's size can't be changed: cancel it and submit again. Your time limit can be changed (`scontrol update job=<id> TimeLimit=...`).
 
-**Your limits:** how many GPUs you can use at once, and how many your company can use together, are set in your account. A job asking for more than your limit waits and won't start (`squeue --me` shows the reason).
+**Tiers: pick one with `-p`** (`#SBATCH -p gpu-low`). The same GPUs, at a multiple of your normal price:
+
+| Partition | Price | What for | Limits |
+|---|---|---|---|
+| `gpu-low` | **0.5×** | Jobs that can be stopped and started again | **Can be stopped** for a job in any other tier (below) |
+| `gpu` | **1×** (the default) | Normal jobs | Up to 7 days |
+| `gpu-debug` | 1× | Quick tests: goes ahead of normal jobs in the queue | 1 GPU, 2 hours, 1 job at a time |
+| `gpu-high` | **1.5×** | Urgent work: goes first in the queue | 3 jobs at a time per person, 10 in the whole queue |
+
+- No job ever stops another to start, except a `gpu-low` one: high and debug only go **first in the queue**.
+- **A `gpu-low` job that's stopped** gets `SIGTERM`, then **10 minutes**, then it's killed and put back in the queue, to start again from the beginning when a GPU is free. So save checkpoints, and resume from the newest one (section 5). You pay the low price for the time it ran. A job submitted with `--no-requeue` is cancelled instead of put back.
+- `prices` shows what a GPU-hour costs you in each tier.
+
+**Your limits** are set in your account, and can differ from a colleague's: how many GPUs you can use at once, how many jobs you can have waiting or running (500 unless agreed otherwise), how many may run at once, and a job's longest time limit (7 days unless agreed otherwise); and your company's totals. A job over a limit is refused when you submit it, or waits and won't start (`squeue --me` shows the reason).
 
 **A job that uses more than its memory is stopped**, and `sacct` shows `OUT_OF_MEMORY`. Ask for more GPUs to get more memory.
 
@@ -78,7 +91,7 @@ A waiting job's size can't be changed: cancel it and submit again. Your time lim
 - On the login node you can reach the internet, but not our office network or the cluster's own services.
 
 ## 5. When a job is stopped early: save your work
-A job stops when its time limit ends, or **10 minutes after your company runs out of credit**. Either way:
+A job stops when its time limit ends, **10 minutes after your company runs out of credit**, or (only in `gpu-low`) when a job in another tier needs its GPUs: then it gets `SIGTERM`, then 10 minutes, and is put back in the queue. Catch `TERM` the same way as `USR1` below, to save a checkpoint. For the first two:
 1. If you asked for a warning (`#SBATCH --signal=B:USR1@600`), your script gets the `USR1` signal **10 minutes before** the end.
 2. At the end it gets `SIGTERM` ("stop now"), and 60 seconds later it's killed.
 

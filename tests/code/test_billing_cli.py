@@ -15,7 +15,7 @@ from clusterlib.ledger import Ledger                 # noqa: E402
 
 T0 = datetime.datetime(2026, 11, 2, 12, 0)
 HOUR = datetime.timedelta(hours=1)
-RATES = {"units_per_gpu": 10, "partitions": {"gpu": "rtx5070ti"},
+RATES = {"units_per_gpu": 10, "partitions": {"gpu": "rtx5070ti"}, "tiers": {"gpu": 1},
          "prices": [{"from": datetime.date(2026, 10, 1), "gpu_hour": {"rtx5070ti": "0.50"},
                      "cpu_core_hour": "0.02", "storage_gb_month": "0.05"}]}
 

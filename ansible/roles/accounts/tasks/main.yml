@@ -1,6 +1,9 @@
 # Customer groups and users on every machine, from config/customers.yml and config/uids.yml (SOP-141).
 # The same UID and GID everywhere, no password (SSH keys only), no real names in /etc/passwd,
 # and only one group: the customer's, which carries the customer's storage limit.
+# No sub-UID or sub-GID ranges (/etc/subuid, /etc/subgid): with one, a customer could give their files to
+# another UID inside a user namespace (unshare --map-auto, apptainer --fakeroot) and so escape their own
+# quotas (the advisor's review 4). Apptainer's --fakeroot still works, mapping just their own UID.
 - name: Customer groups
   ansible.builtin.group:
     name: "{{ item.code }}"
@@ -26,3 +29,20 @@
   loop: "{{ accounts.users }}"
   loop_control:
     label: "{{ item.name }} ({{ item.customer }}, {{ item.status }})"
+
+# New accounts made by useradd get no ranges either; existing customers' ranges are removed.
+- name: useradd gives no sub-UID and sub-GID ranges
+  ansible.builtin.lineinfile:
+    path: /etc/login.defs
+    regexp: "^{{ item }}\\s"
+    line: "{{ item }}\t\t0"
+  loop: [SUB_UID_COUNT, SUB_GID_COUNT]
+
+- name: No sub-ID ranges for customers
+  ansible.builtin.lineinfile:
+    path: "{{ item.0 }}"
+    regexp: "^{{ item.1.name }}:"
+    state: absent
+  loop: "{{ ['/etc/subuid', '/etc/subgid'] | product(accounts.users) | list }}"
+  loop_control:
+    label: "{{ item.0 }}: {{ item.1.name }}"

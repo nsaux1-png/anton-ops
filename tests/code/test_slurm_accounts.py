@@ -1,4 +1,5 @@
-"""Tests for cluster-slurm-accounts (SOP-154): turning customers.yml into Slurm accounts and limits."""
+"""Tests for cluster-slurm-accounts (SOP-154): turning customers.yml into Slurm accounts and limits (each user's,
+resolved in layers, and each company's totals), and the job tiers' queue limits."""
 
 import importlib.machinery
 import importlib.util
@@ -12,12 +13,22 @@ spec = importlib.util.spec_from_loader(loader.name, loader)
 sa = importlib.util.module_from_spec(spec)
 loader.exec_module(sa)
 
+
+def user(name, customer, status="active", gpus=4, queued=500, running=None, days=7):
+    return {"name": name, "customer": customer, "status": status, "max_gpus": gpus, "max_queued_jobs": queued,
+            "max_running_jobs": running, "max_job_days": days}
+
+
 WANT = {
-    "cluster": "main", "admins": ["papaya"], "max_queued_jobs": 500,
-    "customers": [{"code": "c0001", "max_gpus": 2}, {"code": "c4821", "max_gpus": None}],
-    "users": [{"name": "zz01", "customer": "c0001", "status": "active", "max_gpus": 4},
-              {"name": "zz04", "customer": "c0001", "status": "suspended", "max_gpus": 4},
-              {"name": "kx47", "customer": "c4821", "status": "active", "max_gpus": 6}],
+    "cluster": "main", "admins": ["papaya"],
+    "customers": [{"code": "c0001", "company_max_gpus": 2, "company_max_queued_jobs": None,
+                   "company_max_running_jobs": None},
+                  {"code": "c4821", "company_max_gpus": None, "company_max_queued_jobs": 900,
+                   "company_max_running_jobs": 20}],
+    "users": [user("zz01", "c0001"), user("zz04", "c0001", status="suspended"),
+              user("kx47", "c4821", gpus=6, queued=50, running=3, days=2)],
+    "qos": {"part-gpu-high": {"GrpSubmit": "10", "MaxSubmitPU": 3},          # Ansible may hand numbers over as text
+            "part-gpu-debug": {"MaxSubmitPU": 1, "GrpTRES": 2, "MaxTRES": 1}},
 }
 
 
@@ -31,66 +42,97 @@ SETTLED = {
     "cluster": "main\n",
     "account": "admin\nc0001\nc4821\nroot\n",
     "user": "papaya|Administrator\nroot|Administrator\nzz01|None\nzz04|None\nkx47|None\n",
-    "assoc": "root|||||\nadmin|||||\nc0001||gres/gpu=2|||\nc4821|||||\nadmin|papaya||||\n"
-             "c0001|zz01|gres/gpu=4|gres/gpu=4|500|\nc0001|zz04|gres/gpu=4|gres/gpu=4|0|0\n"
-             "c4821|kx47|gres/gpu=6|gres/gpu=6|500|\n",
+    "assoc": "root||||||||\nadmin||||||||\nc0001||gres/gpu=2||||||\nc4821|||||||900|20\nadmin|papaya|||||||\n"
+             "c0001|zz01|gres/gpu=4|gres/gpu=4|500||7-00:00:00||\n"
+             "c0001|zz04|gres/gpu=4|gres/gpu=4|0|0|7-00:00:00||\n"
+             "c4821|kx47|gres/gpu=6|gres/gpu=6|50|3|2-00:00:00||\n",
+    "qos": "normal|||||\ncust-c0001|||||NoDecay\npart-gpu-high|10|3|||DenyOnLimit\n"
+           "part-gpu-debug||1|gres/gpu=2|gres/gpu=1|DenyOnLimit\n",
 }
 
 
 class Plan(unittest.TestCase):
-    def steps(self, outputs):
-        return sa.plan(WANT, sa.read_current("main", fake_sacctmgr(outputs)))
+    def steps(self, outputs, want=WANT):
+        return sa.plan(want, sa.read_current("main", fake_sacctmgr(outputs)))
 
     def test_empty_slurm_gets_everything(self):
-        steps = self.steps({})
-        descriptions = [d for d, _ in steps]
+        descriptions = [d for d, _ in self.steps({})]
         self.assertEqual(descriptions[0], "add cluster main")
         for expected in ("add account admin", "add account c0001", "add account c4821", "add admin papaya",
-                         "user papaya: Slurm administrator", "add user zz01 to c0001", "add user kx47 to c4821"):
+                         "user papaya: Slurm administrator", "add user zz01 to c0001", "add user kx47 to c4821",
+                         "add QOS part-gpu-high", "add QOS part-gpu-debug"):
             self.assertIn(expected, descriptions)
-        self.assertIn("account c0001: GPUs at once -> 2", descriptions)
-        self.assertNotIn("account c4821: GPUs at once -> no limit", descriptions)   # no limit is the default
+        self.assertIn("account c0001: company totals: gpus no limit -> 2", descriptions)
+
+    def test_the_tiers_qos_come_before_anything_else(self):
+        # slurm.conf names them: they must exist before slurmctld reads it.
+        descriptions = [d for d, _ in self.steps({})]
+        qos = [i for i, d in enumerate(descriptions) if "QOS" in d]
+        others = [i for i, d in enumerate(descriptions) if "QOS" not in d and d != "add cluster main"]
+        self.assertLess(max(qos), min(others))
 
     def test_settled_slurm_needs_nothing(self):
         self.assertEqual(self.steps(SETTLED), [])
 
-    def test_user_limits(self):
-        args = dict(self.steps({}))
+    def test_each_users_limits(self):
+        kx47 = [a for d, a in self.steps({}) if d.startswith("user kx47")][0]
+        for setting in ("GrpTRES=gres/gpu=6", "MaxTRESPerJob=gres/gpu=6", "MaxSubmitJobs=50", "MaxJobs=3",
+                        "MaxWall=2-00:00:00"):
+            self.assertIn(setting, kx47)
         zz01 = [a for d, a in self.steps({}) if d.startswith("user zz01")][0]
-        self.assertIn("GrpTRES=gres/gpu=4", zz01)
-        self.assertIn("MaxTRESPerJob=gres/gpu=4", zz01)
-        self.assertIn("MaxSubmitJobs=500", zz01)
-        self.assertIn("MaxJobs=-1", zz01)
-        self.assertTrue(args)
+        self.assertIn("MaxJobs=-1", zz01)                      # null: no limit on running jobs
+        self.assertIn("MaxWall=7-00:00:00", zz01)
+
+    def test_company_totals(self):
+        c4821 = [a for d, a in self.steps({}) if d.startswith("account c4821")][0]
+        self.assertIn("GrpTRES=gres/gpu=-1", c4821)
+        self.assertIn("GrpSubmitJobs=900", c4821)
+        self.assertIn("GrpJobs=20", c4821)
 
     def test_suspended_users_can_run_nothing(self):
         zz04 = [a for d, a in self.steps({}) if d.startswith("user zz04")][0]
         self.assertIn("MaxSubmitJobs=0", zz04)
         self.assertIn("MaxJobs=0", zz04)
 
+    def test_the_tiers_queue_limits(self):
+        high = [a for d, a in self.steps({}) if d.startswith("QOS part-gpu-high")][0]
+        for setting in ("Flags=DenyOnLimit", "GrpSubmitJobs=10", "MaxSubmitJobsPerUser=3"):
+            self.assertIn(setting, high)
+        debug = [a for d, a in self.steps({}) if d.startswith("QOS part-gpu-debug")][0]
+        for setting in ("MaxSubmitJobsPerUser=1", "GrpTRES=gres/gpu=2", "MaxTRESPerJob=gres/gpu=1"):
+            self.assertIn(setting, debug)
+
+    def test_a_qos_that_lost_deny_on_limit_gets_it_back(self):
+        outputs = dict(SETTLED, qos=SETTLED["qos"].replace("part-gpu-high|10|3|||DenyOnLimit", "part-gpu-high|10|3|||"))
+        [(description, args)] = self.steps(outputs)
+        self.assertIn("refuse jobs over a limit", description)
+        self.assertIn("Flags=DenyOnLimit", args)
+
     def test_a_changed_limit_is_one_modify(self):
-        outputs = dict(SETTLED, assoc=SETTLED["assoc"].replace("c4821|kx47|gres/gpu=6|gres/gpu=6|500|",
-                                                               "c4821|kx47|gres/gpu=2|gres/gpu=2|500|"))
-        steps = self.steps(outputs)
-        self.assertEqual(len(steps), 1)
-        description, args = steps[0]
+        outputs = dict(SETTLED, assoc=SETTLED["assoc"].replace("c4821|kx47|gres/gpu=6|gres/gpu=6|50|3|2-00:00:00||",
+                                                               "c4821|kx47|gres/gpu=2|gres/gpu=2|50|3|7-00:00:00||"))
+        [(description, args)] = self.steps(outputs)
         self.assertIn("gpus 2 -> 6", description)
+        self.assertIn("max_days 7 -> 2", description)
         self.assertEqual(args[:6], ["modify", "user", "where", "name=kx47", "account=c4821", "cluster=main"])
 
     def test_customer_limit_removed(self):
-        outputs = dict(SETTLED, assoc=SETTLED["assoc"].replace("c4821|||||", "c4821||gres/gpu=8|||"))
-        [(description, args)] = self.steps(outputs)
-        self.assertEqual(description, "account c4821: GPUs at once -> no limit")
+        want = dict(WANT, customers=[dict(WANT["customers"][0], company_max_gpus=None), WANT["customers"][1]])
+        [(description, args)] = self.steps(SETTLED, want)
+        self.assertEqual(description, "account c0001: company totals: gpus 2 -> no limit")
         self.assertIn("GrpTRES=gres/gpu=-1", args)
 
     def test_users_who_left_are_never_deleted(self):
-        outputs = dict(SETTLED, assoc=SETTLED["assoc"] + "c0001|gone|gres/gpu=4|gres/gpu=4|0|0\n")
+        outputs = dict(SETTLED, assoc=SETTLED["assoc"] + "c0001|gone|gres/gpu=4|gres/gpu=4|0|0|||\n")
         self.assertEqual(self.steps(outputs), [])
 
-    def test_gpu_limit_parsing(self):
+    def test_parsing(self):
         self.assertEqual(sa.gpu_limit("cpu=4,gres/gpu=2"), 2)
         self.assertEqual(sa.gpu_limit(""), sa.UNLIMITED)
         self.assertEqual(sa.gpu_limit("gres/gpumem=100"), sa.UNLIMITED)
+        self.assertEqual(sa.days("7-00:00:00"), 7)
+        self.assertEqual(sa.days(""), sa.UNLIMITED)
+        self.assertNotEqual(sa.days("1-12:00:00"), 1)           # never mistaken for whole days
 
 
 if __name__ == "__main__":

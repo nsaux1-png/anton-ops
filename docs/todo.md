@@ -16,22 +16,22 @@ In order. Done items move to the "Done" sections below, or are recorded in the o
 - **Later:** MFA for SSH logins (customers and admins).
 
 ### B. Claude, next, in this order (no decisions needed)
-1. [ ] **Scratch quotas on douglas1:** each job's `/tmp` limited to about 350 GB per GPU, with tests that fill past the limit and get "Disk quota exceeded" while other jobs carry on. Needs a remount of `/scratch` with no jobs running there.
-2. [ ] **Clear instructions for new users:**
+1. [x] **2026-11-28, scratch quotas on douglas1** (SOP-132; applied with douglas1 drained, then resumed): each job's `/tmp` limited to about 350 GB per GPU, with tests that fill past the limit and get "Disk quota exceeded" while other jobs carry on. Needs a remount of `/scratch` with no jobs running there.
+2. [x] **2026-11-28, clear instructions for new users** (`./cluster user ask-for-key`, the welcome message `user add` prints, the guide):
    - a "how to get access" message: making a key on a Mac, Linux or Windows, which file to send (the `.pub` line), never the private key, and "answer **n** if it asks to overwrite"
    - a welcome message that `./cluster user add` prints, filled in with the username, login address, port and company folder, plus an `~/.ssh/config` entry, ready to paste into an email (or sent automatically once email works, D below)
    - the user guide with the real address and port, and "adding a second computer"
    - a code test that the welcome text matches the real setup (username, port, folders)
-3. [ ] **More than one key per customer user** (laptop plus phone). `ssh_key:` becomes `keys:`, a list with the device in each key's comment, as in `admins.yml`. Also check that customer keys really decode, as admin keys now do (today `ssh-ed25519 not a key!` passes).
+3. [x] **2026-11-28, more than one key per customer user** (laptop plus phone). `ssh_key:` becomes `keys:`, a list with the device in each key's comment, as in `admins.yml`. Also check that customer keys really decode, as admin keys now do (today `ssh-ed25519 not a key!` passes).
 4. [ ] **Faster `customer add` and `user add`:** only the account steps, not the whole playbook twice (14 minutes each on 2026-11-27). Tests that a quick run leaves the machines as a full run would.
-5. [ ] **Price overrides per user, and each person sees only their own prices** (asked 2026-11-28):
+5. [x] **2026-11-28, price overrides per user, and each person sees only their own prices** (a user's discount comes off the company's price; reviewed three times) (asked 2026-11-28):
    - The order: default prices (`rates.yml`) → the company's (`rates:` / `discount_percent:` in `customers.yml`, exists today) → the user's own (new, same fields). Set by an admin only.
    - A user's override covers compute (GPU-hours, CPU-hours). Storage stays a company price, since the company's files share one limit.
    - The bill still comes out of the company's credit; each job is charged at the price of the user who ran it.
    - `prices` shows only the prices that apply to the person asking (with the job tiers' multipliers, item 6), not the defaults or colleagues' prices. Managers see their own too. `./cluster user show` gives admins each price and where it came from.
    - Slurm's credit limit for the company is worked out at its highest user price, so no one can run past the balance.
    - Tests: each layer wins over the one before; a colleague's override doesn't leak into `prices`; a job is charged at its user's price; statements add up.
-6. [ ] **Job tiers and limits in layers** (proposals in `slurm-design.md`, "Job tiers" and "Limits in layers"):
+6. [x] **2026-11-28, job tiers and limits in layers** (the proposed numbers; change any in `customers.yml` or `slurm_common`'s defaults) (proposals in `slurm-design.md`, "Job tiers" and "Limits in layers"):
    - tiers as price multipliers: `gpu-low` 0.5×, `gpu` 1×, `gpu-debug` 1× (short, small), `gpu-high` 1.5×; at most 10 high-priority jobs in the queue in all (one per GPU), and maybe 3 per company
    - limits: defaults → company → user, set by an admin: max GPUs (4), queued jobs (500), running jobs (none), job length (7 days), high-priority jobs (3)
    - **you:** OK the numbers, or Claude goes with these
@@ -47,6 +47,7 @@ In order. Done items move to the "Done" sections below, or are recorded in the o
 8. [ ] **An agent guide:** `AGENTS.md` in each home folder and a line in the login message, telling an AI agent how to use the cluster (submit jobs, where to install, no internet in jobs, what costs credits).
 9. [ ] **Statements:** say that times are UTC.
 10. [ ] **Things the system promises but doesn't do yet** (found 2026-11-28):
+    - **Weekly tests that cope with customers' jobs:** two GPU tests failed on 2026-11-28 because `nj95`'s arrays held the GPUs. New tests skip, saying so, when GPUs are busy; the older ones should too, and the weekly result should show the skips.
     - **Slurm drains a node with a broken GPU** before the next job lands on it (`HealthCheckProgram`). Today `./cluster health` notices, but Slurm keeps sending jobs there and customers pay for them.
     - **Files deleted 30 days after the balance goes negative, with warnings first** is in the proposed terms, but nothing does it. Build it (with the email warnings) or take it out of the terms.
     - **OS updates on anton**, and a drain step for `./cluster upgrade` (SOP-201 covers only the compute nodes, and only while idle).

@@ -7,9 +7,20 @@
 # Each entry applies from its date (UTC) until the next entry's date. A job is charged at the prices in
 # effect when it started; storage at the prices in effect on the month's first reading.
 
-units_per_gpu: 10          # Slurm billing units per GPU share (TRESBillingWeights GRES/gpu=10)
+units_per_gpu: 10          # Slurm billing units per GPU share in a 1x tier (TRESBillingWeights GRES/gpu=10)
 partitions:                # the GPU model of each GPU partition (one model per partition)
+  gpu-low: rtx5070ti
   gpu: rtx5070ti
+  gpu-debug: rtx5070ti
+  gpu-high: rtx5070ti
+# Job tiers (slurm-design.md section 7): a multiplier on each person's own price. It goes into the partition's
+# Slurm billing weights (a GPU is units_per_gpu x the multiplier units), so it applies to every price, discount
+# and price change, and Slurm's credit limit counts it. units_per_gpu x each multiplier must be a whole number.
+tiers:
+  gpu-low: 0.5             # can be stopped (preempted) by the other tiers, then started again
+  gpu: 1                   # the default
+  gpu-debug: 1             # short tests: 2 hours, 1 GPU
+  gpu-high: 1.5            # first in the queue; at most one job per GPU queued in all
 
 prices:
   - from: 2026-10-01

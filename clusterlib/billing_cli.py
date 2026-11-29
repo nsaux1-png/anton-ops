@@ -411,9 +411,14 @@ def cmd_customer_view(args, ledger, customers, uids, rates):
     elif args.what == "prices":
         history = ledger.user_price_history(code, user)      # only the prices that apply to this person
         if args.json:
-            print(json.dumps([{"from": t.isoformat(), "prices": p} for t, p in history], indent=2))
+            print(json.dumps([{"from": t.isoformat(), "prices": p, "gpu_hour_by_partition": billing.tier_gpu_hour(p, rates)}
+                              for t, p in history], indent=2))
         else:
             print(f"Prices for {user} ({code}), in credits, and from when (UTC). Storage is your company's price.")
+            if history:
+                tiers = billing.tier_gpu_hour(history[-1][1], rates)
+                print("Now, per GPU-hour, by partition (sbatch -p): "
+                      + ", ".join(f"{name} {billing.show(v)} ({rates['tiers'][name]}x)" for name, v in tiers.items()))
             for t, p in history:
                 gpus = ", ".join(f"{m} {billing.show(v)}/GPU-hour" for m, v in sorted(p["gpu_hour"].items()))
                 print(f"  from {t:%Y-%m-%d %H:%M} UTC: {gpus}; CPU {billing.show(p['cpu_core_hour'])}/core-hour; "

@@ -145,16 +145,17 @@ def test_env():
     return env
 
 
-def run_tests(log, kinds, pattern=None):
-    """Run tests/<kind> for each kind ("code", "live") with unittest. True if everything passed."""
+def run_tests(log, kinds, pattern=None, root=REPO):
+    """Run tests/<kind> for each kind ("code", "live") with unittest, from the repo or a copy of it (root).
+    True if everything passed."""
     passed = True
     for kind in kinds:
-        folder = os.path.join(REPO, "tests", kind)
+        folder = os.path.join(root, "tests", kind)
         cmd = ["/usr/bin/python3", "-m", "unittest", "discover", "-s", folder, "-t", folder, "-v"]
         if pattern:
             cmd += ["-k", pattern]
         log.say(f"-- {kind} tests:")
-        code, _ = log.run(cmd, env=test_env(), cwd=REPO)
+        code, _ = log.run(cmd, env=test_env(), cwd=root)
         passed = passed and code == 0
     return passed
 
@@ -224,17 +225,31 @@ def run_playbook(args, log, playbook_file):
     if log.uncommitted and not args.allow_dirty:
         raise Refused("The repo has uncommitted changes. Commit them first, so this run matches a commit "
                       "(or pass --allow-dirty for a discovery run; the diff goes in the log).")
-    if not TESTING and not run_tests(log, ["code"]):
-        log.say("Code tests failed; nothing was changed.")
-        return EXIT_FAILED
     if playbook_file == "site.yml":
         prepare_config(log)          # may commit uids.yml: the copy is made after it
     import shutil
     root = snapshot(log, bool(log.uncommitted) and args.allow_dirty)
     try:
+        # The checks and code tests run on the copy, so what's checked is exactly what's applied (the advisor's
+        # review 4: a file edited after the command started was checked, but the commit was applied).
+        check_copy(root)
+        if not TESTING and not run_tests(log, ["code"], root=root):
+            log.say("Code tests failed; nothing was changed.")
+            return EXIT_FAILED
         return _run_playbook_from(args, log, playbook_file, root)
     finally:
         shutil.rmtree(root, ignore_errors=True)
+
+
+def check_copy(root):
+    """customers.yml, the prices and admins.yml, as they are in the copy about to be applied."""
+    try:
+        config = cfg.check(cfg.load(os.path.join(root, "config", "customers.yml")))
+        check_prices(config, root)
+        admins.check(admins.load(os.path.join(root, "config", "admins.yml")), config,
+                     admins.head_admin(os.path.join(root, "config", "nodes.yml")))
+    except (cfg.ConfigError, billing.BillingError, admins.AdminsError) as e:
+        raise Refused(f"in the copy being applied: {e}") from None
 
 
 def _run_playbook_from(args, log, playbook_file, root):
@@ -400,13 +415,13 @@ def commit(log, message, paths):
     log.say(f"Committed {log.commit}: {message}")
 
 
-def check_prices(config):
+def check_prices(config, root=REPO):
     """rates.yml is sound, and every customer's and user's prices can be worked out from it: with every price
     list from today's on (a later list may drop a GPU model someone's own price names), none of them free (a
     price of 0 can't be enforced, and the jobs would cost nothing), and none of them over 20 times the default
     (a typo like 50 for 0.50)."""
     import yaml
-    with open(os.path.join(REPO, "config", "rates.yml")) as f:
+    with open(os.path.join(root, "config", "rates.yml")) as f:
         rates = yaml.safe_load(f)
     problems = billing.check_rates(rates)
     if problems:
@@ -573,21 +588,26 @@ def cmd_user_show(args, log):
     info = {
         "user": args.user, "customer": code, "company": c["name"], "role": u.get("role", "user"),
         "status": u.get("status", "active"),
-        "max_gpus": u.get("max_gpus", config["defaults"]["max_gpus"]),
         "keys": [f"{cfg.fingerprint(k)} {cfg.key_comment(k)}".strip() for k in u.get("ssh_keys") or []]
                 or [f"test key {u.get('ssh_key_file')}"],
         "prices": {k: {"price": billing.show(v) if v % 10_000 == 0 else str(Decimal(v) / 1_000_000), "from": src}
                    for k, (v, src) in breakdown.items()},
         "prices_on": today.isoformat(),
+        "limits": {k: {"value": v, "from": src} for k, (v, src) in cfg.user_limits(config, code, u).items()},
+        "company_totals": {k: c.get(k) for k in cfg.COMPANY_TOTAL_KEYS},
     }
     if args.json:
         print(json.dumps(info, indent=2))
         return EXIT_OK
-    gpus = f"{info['max_gpus']} GPU" + ("" if info["max_gpus"] == 1 else "s")
-    print(f"{args.user}: {info['company']} ({code}), {info['role']}, {info['status']}, up to {gpus}")
+    print(f"{args.user}: {info['company']} ({code}), {info['role']}, {info['status']}")
     print("SSH keys:")
     for k in info["keys"]:
         print(f"  {k}")
+    print("Limits (the user's own, else the company's, else the default; none: no limit):")
+    for key, l in info["limits"].items():
+        print(f"  {key:<22} {str(l['value'] if l['value'] is not None else 'none'):>10}   {l['from']}")
+    for key, value in info["company_totals"].items():
+        print(f"  {key:<22} {str(value if value is not None else 'none'):>10}   {code}'s total for all its users")
     print(f"Prices on {info['prices_on']}, from the repo's config/rates.yml and customers.yml (credits; storage is "
           f"the company's). Billing uses them from the next apply or hourly sync.")
     for k, p in info["prices"].items():
@@ -613,9 +633,19 @@ def cmd_user_ask_for_key(args, log):
     return EXIT_OK
 
 
-USER_SETTABLE = {"name": str, "email": str, "role": str, "max_gpus": int,   # keys: ./cluster user key
-                 "discount_percent": int}                                   # own prices: rates: in customers.yml
-CUSTOMER_SETTABLE = {"name": str, "billing_email": str, "storage_gb": int, "max_gpus": int, "discount_percent": int}
+def number_or_none(value):
+    """A limit that can be "none" (no limit): stored as null."""
+    return None if value.lower() in ("none", "null") else int(value)
+
+
+# Limits (layers: the user's own, else the company's, else defaults; SOP-210): the same names on a user and a
+# customer; on a customer they're the default for its users. The company_ ones are the company's totals.
+LIMITS_SETTABLE = {"max_gpus": int, "max_queued_jobs": int, "max_running_jobs": number_or_none, "max_job_days": int}
+USER_SETTABLE = {"name": str, "email": str, "role": str, "discount_percent": int,   # keys: ./cluster user key
+                 **LIMITS_SETTABLE}                                                # own prices: rates: by hand
+CUSTOMER_SETTABLE = {"name": str, "billing_email": str, "storage_gb": int, "discount_percent": int, **LIMITS_SETTABLE,
+                     "company_max_gpus": number_or_none, "company_max_queued_jobs": number_or_none,
+                     "company_max_running_jobs": number_or_none}
 
 
 def typed(table, field, value):
@@ -624,7 +654,7 @@ def typed(table, field, value):
     try:
         return table[field](value)
     except ValueError:
-        raise Refused(f"{field} must be a whole number") from None
+        raise Refused(f"{field} must be a whole number" + (" or none" if table[field] is number_or_none else "")) from None
 
 
 def cmd_user_set(args, log):
@@ -676,8 +706,8 @@ def cmd_customer_add(args, log):
         fields["billing_email"] = args.billing_email
     if args.storage_gb is not None:
         fields["storage_gb"] = args.storage_gb
-    if args.max_gpus is not None:
-        fields["max_gpus"] = args.max_gpus
+    if args.company_max_gpus is not None:
+        fields["company_max_gpus"] = args.company_max_gpus
     log.say(f"New customer: {code} ({args.name})")
     return change_config(args, log, f"Add customer {code}", lambda text: cfg.add_customer_text(text, code, fields))
 
@@ -708,7 +738,7 @@ def cmd_user_list(args, log):
         for name, u in sorted((c.get("users") or {}).items()):
             rows.append({"user": name, "customer": code, "uid": uids["users"].get(name, "-"),
                          "status": u.get("status", "active"), "role": u.get("role", "user"),
-                         "max_gpus": u.get("max_gpus", config["defaults"]["max_gpus"]), "name": u.get("name")})
+                         "max_gpus": cfg.user_limits(config, code, u)["max_gpus"][0], "name": u.get("name")})
     print_rows(rows, ["user", "customer", "uid", "status", "role", "max_gpus", "name"], args.json)
     return EXIT_OK
 
@@ -717,9 +747,9 @@ def cmd_customer_list(args, log):
     config, uids = cfg.load(), cfg.load_uids()
     rows = [{"customer": code, "gid": uids["groups"].get(code, "-"), "test": c.get("test", False),
              "users": len(c.get("users") or {}), "storage_gb": c.get("storage_gb", config["defaults"]["storage_gb"]),
-             "max_gpus": c.get("max_gpus", "-"), "name": c.get("name")}
+             "company_max_gpus": c.get("company_max_gpus", "-"), "name": c.get("name")}
             for code, c in sorted(config["customers"].items())]
-    print_rows(rows, ["customer", "gid", "test", "users", "storage_gb", "max_gpus", "name"], args.json)
+    print_rows(rows, ["customer", "gid", "test", "users", "storage_gb", "company_max_gpus", "name"], args.json)
     return EXIT_OK
 
 
@@ -872,7 +902,7 @@ def build_parser():
     q.add_argument("--name", required=True)
     q.add_argument("--billing-email")
     q.add_argument("--storage-gb", type=int, help="storage limit in GiB (default: defaults.storage_gb)")
-    q.add_argument("--max-gpus", type=int, help="GPUs all its users can hold at once")
+    q.add_argument("--company-max-gpus", type=int, help="GPUs all its users together can hold at once")
     change_options(q)
     q.set_defaults(func=cmd_customer_add)
     q = customers.add_parser("set", help="set one of a customer's fields: " + ", ".join(CUSTOMER_SETTABLE))
