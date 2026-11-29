@@ -56,6 +56,7 @@ class Stacks(unittest.TestCase):
         text = sw.module_text(chem, None)
         self.assertIn(f"prepend-path PATH /cluster/software/chem/{chem.version}/bin", text)
         self.assertIn("conflict chem", text)
+        self.assertIn(f"setenv CONDA_PREFIX /cluster/software/chem/{chem.version}", text)
         self.assertIn("--system-site-packages", text)
         cuda = sw.module_text(stacks["cuda/13.0"], None)
         for line in ("setenv CUDA_HOME /cluster/software/cuda/13.0", "prepend-path PATH /cluster/software/cuda/13.0/bin",

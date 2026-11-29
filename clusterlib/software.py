@@ -157,6 +157,9 @@ def module_text(stack, miniforge):
                 '    puts stderr "Add your own packages on top: python -m venv --system-site-packages ~/envs/mine"\n'
                 "}\n"
                 f"conflict {stack.name}\n"
+                # As conda activate would: CuPy (gpu4pyscf) finds the CUDA headers it compiles kernels with
+                # through it, in conda's targets/x86_64-linux/include (found by the GPU tests, 2026-11-28).
+                f"setenv CONDA_PREFIX {stack.path}\n"
                 f"prepend-path PATH {stack.path}/bin\n")
     if stack.kind == "cuda":
         return (head +

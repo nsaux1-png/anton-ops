@@ -44,7 +44,8 @@ def module(name):
         raise unittest.SkipTest(f"testing only {ONLY}")
     loaded = f"{name}/{ENVS[name]['version']}" if name in ENVS else name
     candidate = os.path.join(CANDIDATES, loaded)
-    return candidate if ONLY and os.path.exists(candidate) else loaded      # module load takes a file's path too
+    hidden = ONLY or (ENVS.get(name) or {}).get("publish") is False        # a candidate, or held back
+    return candidate if hidden and os.path.exists(candidate) else loaded    # module load takes a file's path too
 
 
 def as_user(command, timeout=600):
