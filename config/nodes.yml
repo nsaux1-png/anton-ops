@@ -16,6 +16,8 @@ all:
     head_admin: papaya              # the admin account ./cluster runs as; its head-node key logs in to the others (SOP-108)
     public_ssh_address: 47.36.77.48 # the office's public address: its router forwards public_ssh_port to anton's SSH
     public_ssh_port: 52200          # (found 2026-11-27, set up before this repo)
+    # login_name: login.example.com # the login address's DNS name, once there is one; customers are told it
+    support_email: nicolas@copperandstone.ai   # where customers ask for help (2026-11-27: there's no support@)
   children:
     head:
       hosts:

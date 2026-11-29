@@ -99,29 +99,68 @@ def default_prices_at(rates, when):
             **{k: to_micro(chosen[k]) for k in PRICE_KEYS}}
 
 
-def customer_prices(defaults, customer):
-    """A customer's prices: the default list, less their discount, with their own prices on top.
-    customer["rates"] keys: "gpu_hour.<model>", "cpu_core_hour", "storage_gb_month"."""
-    discount = customer.get("discount_percent", 0)
-    if not isinstance(discount, int) or not 0 <= discount <= 100:
-        raise BillingError("discount_percent must be a whole number from 0 to 100")
+USER_PRICE_KEYS = ("cpu_core_hour",)        # plus gpu_hour.<model>; storage is the company's price only
 
-    def discounted(micro):
-        return micro * (100 - discount) // 100
 
-    prices = {"gpu_hour": {m: discounted(v) for m, v in defaults["gpu_hour"].items()},
-              **{k: discounted(defaults[k]) for k in PRICE_KEYS}}
-    for key, value in (customer.get("rates") or {}).items():
+def _settings(where, s, allowed, gpu_models):
+    """A layer's discount (None if not set) and fixed prices {key: micro}, checked."""
+    s = s or {}
+    discount = s.get("discount_percent")
+    if discount is not None and (not isinstance(discount, int) or isinstance(discount, bool)
+                                 or not 0 <= discount <= 100):
+        raise BillingError(f"{where}discount_percent must be a whole number from 0 to 100")
+    rates = s.get("rates") or {}
+    if not isinstance(rates, dict):
+        raise BillingError(f"{where}rates must be a set of prices, like gpu_hour.rtx5070ti: 0.40")
+    fixed = {}
+    for key, value in rates.items():
         if key.startswith("gpu_hour."):
-            model = key.split(".", 1)[1]
-            if model not in prices["gpu_hour"]:
-                raise BillingError(f"rates: no GPU model '{model}' in the default price list")
-            prices["gpu_hour"][model] = to_micro(value)
-        elif key in PRICE_KEYS:
-            prices[key] = to_micro(value)
+            if key.split(".", 1)[1] not in gpu_models:
+                raise BillingError(f"{where}rates: no GPU model '{key.split('.', 1)[1]}' in the default price list")
+        elif key == "storage_gb_month" and "storage_gb_month" not in allowed:
+            raise BillingError(f"{where}rates: storage is the company's price (its files share one limit), "
+                               f"not a user's")
+        elif key not in allowed:
+            raise BillingError(f"{where}rates: unknown price '{key}'")
+        fixed[key] = to_micro(value)
+        if fixed[key] < 0:
+            raise BillingError(f"{where}rates: prices can't be negative")
+    return discount, fixed
+
+
+def price_breakdown(defaults, customer, user=None):
+    """Each price, and where it comes from: {"gpu_hour.<model>" | key: (micro, source)}.
+    The most specific setting wins, for each price on its own:
+      1. the user's own price            (customers.yml, the user's rates:)
+      2. the user's discount, off the default price
+      3. the company's own price         (the customer's rates:)
+      4. the company's discount, off the default price (none: the default)
+    Storage is always the company's price: all its users' files share one limit."""
+    models = defaults["gpu_hour"]
+    c_discount, c_fixed = _settings("", customer, PRICE_KEYS, models)
+    u_discount, u_fixed = _settings("user's ", user, USER_PRICE_KEYS, models)
+    out = {}
+    for key, default in [(f"gpu_hour.{m}", v) for m, v in models.items()] + [(k, defaults[k]) for k in PRICE_KEYS]:
+        users = key != "storage_gb_month"
+        if users and key in u_fixed:
+            out[key] = (u_fixed[key], "the user's own price")
+        elif users and u_discount is not None:
+            out[key] = (default * (100 - u_discount) // 100, f"the user's discount ({u_discount}%) off the default")
+        elif key in c_fixed:
+            out[key] = (c_fixed[key], "the company's own price")
+        elif c_discount:
+            out[key] = (default * (100 - c_discount) // 100, f"the company's discount ({c_discount}%) off the default")
         else:
-            raise BillingError(f"rates: unknown price '{key}'")
-    return prices
+            out[key] = (default, "the default")
+    return out
+
+
+def customer_prices(defaults, customer, user=None):
+    """A customer's prices, or one of its users' (price_breakdown), as a price list:
+    {"gpu_hour": {model: micro}, "cpu_core_hour": micro, "storage_gb_month": micro}."""
+    flat = price_breakdown(defaults, customer, user)
+    return {"gpu_hour": {k.split(".", 1)[1]: v for k, (v, _) in flat.items() if k.startswith("gpu_hour.")},
+            **{k: flat[k][0] for k in PRICE_KEYS}}
 
 
 def unit_hour_price(prices, rates, partition):

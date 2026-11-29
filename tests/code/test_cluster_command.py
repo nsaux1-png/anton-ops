@@ -119,6 +119,14 @@ class ClusterCommandTest(unittest.TestCase):
         self.assertIn("needs at least one key", r.stdout)
         self.assertEqual(self.box.calls_made(), [])
 
+    def test_apply_refuses_an_admins_file_without_the_head_admin(self):
+        self.box.write("config/admins.yml", self.box.read("config/admins.yml").replace("  papaya:", "  albert:"))
+        self.box.git("commit", "-qam", "papaya renamed")
+        r = self.cluster("apply", "--yes")
+        self.assertEqual(r.returncode, 2, r.stdout)
+        self.assertIn("papaya must stay listed", r.stdout)
+        self.assertEqual(self.box.calls_made(), [])
+
     def test_apply_refuses_unknown_customer_prices(self):
         text = self.box.read("config/customers.yml").replace("    name: Acme\n", "    name: Acme\n    rates:\n      gpu_hour.h100: 2.00\n")
         self.box.write("config/customers.yml", text)
@@ -127,6 +135,19 @@ class ClusterCommandTest(unittest.TestCase):
         self.assertEqual(r.returncode, 2, r.stdout)
         self.assertIn("customer c4821: rates: no GPU model 'h100'", r.stdout)
         self.assertEqual(self.box.calls_made(), [])
+
+    def test_only_one_apply_at_a_time(self):
+        import fcntl
+        with open(os.path.join(self.box.logs, "apply.lock"), "a+") as held:
+            fcntl.flock(held, fcntl.LOCK_EX)
+            held.write("pid 1: ./cluster apply, by someone")
+            held.flush()
+            r = self.cluster("apply", "--yes")
+        self.assertEqual(r.returncode, 2, r.stdout)
+        self.assertIn("Another ./cluster run is changing the machines (pid 1: ./cluster apply, by someone)", r.stdout)
+        self.assertEqual(self.box.calls_made(), [])
+        r = self.cluster("apply", "--yes")                      # free again once the other run has finished
+        self.assertEqual(r.returncode, 0, r.stdout)
 
     def test_runs_lists_the_index(self):
         self.cluster("ping")

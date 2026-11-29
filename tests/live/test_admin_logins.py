@@ -27,6 +27,7 @@ ACTIVE_CUSTOMER_USERS = {name for c in CUSTOMERS.values() for name, u in (c.get(
 HEAD_ADMIN = var(HEAD, "head_admin")
 PUBLIC = (var(HEAD, "public_ssh_address"), var(HEAD, "public_ssh_port"))
 OUTSIDE, OFFICE, CLUSTER = "203.0.113.5", "192.168.5.50", "172.16.50.99"   # made-up client addresses
+CONTROL_USER = "zz01"     # a test user whose root-owned key file the positive control borrows for a moment
 
 
 def blob(key):
@@ -187,25 +188,31 @@ class Refusals(unittest.TestCase):
             finally:
                 run(HEAD, "sudo rm -f /etc/ssh/authorized_keys/root")
             self.assertTrue(refused_for_keys(r), f"root wasn't refused by sshd: {r.returncode} {r.stderr!r}")
-            self.assertIn("ROOT LOGIN REFUSED", sshd_log_since(since))
+            # From this test's own connection: an internet scanner's refusal in the same minute doesn't count.
+            self.assertRegex(sshd_log_since(since), r"ROOT LOGIN REFUSED FROM (127\.0\.0\.1|::1)")
 
-    def test_a_key_works_only_from_the_root_owned_file_not_the_admins_own_folder(self):
-        # The same fresh key: first in the root-owned file (it must work, or the refusal proves nothing),
-        # then only in ~/.ssh/authorized_keys (it must be refused).
-        listed = f"/etc/ssh/authorized_keys/{HEAD_ADMIN}"
+    def test_a_key_in_an_admins_own_folder_is_refused_though_the_same_key_works_from_a_root_owned_file(self):
+        # The positive control uses a test user's root-owned file, never an admin's: a failed restore must
+        # not be able to touch an admin's keys. The key is restricted to local logins running /bin/true.
+        listed = f"/etc/ssh/authorized_keys/{CONTROL_USER}"
         own = f"~{HEAD_ADMIN}/.ssh/authorized_keys"
-        before = run(HEAD, f"sudo cat {listed}").stdout
+        before = run(HEAD, f"sudo cat {listed}")
+        self.assertEqual(before.returncode, 0, before.stderr)
+        self.assertTrue(before.stdout.strip(), f"{listed} is empty before the test")
         before_own = run(HEAD, f"cat {own} 2>/dev/null; echo \"exit=$?\"").stdout
         own_existed = before_own.rstrip().endswith("exit=0")
         with tempfile.TemporaryDirectory() as d:
             key, pub = new_key(d)
+            limited = f'restrict,from="127.0.0.1,::1",command="/bin/true" {pub}'
             try:
-                run(HEAD, f"sudo tee -a {listed} >/dev/null", input=pub + "\n")
-                r = login_with(key, HEAD_ADMIN)
-                self.assertEqual(r.returncode, 0, f"the key didn't work from the root-owned file: {r.stderr!r}")
+                self.assertEqual(run(HEAD, f"echo {shlex.quote(limited)} | sudo tee -a {listed} >/dev/null").returncode, 0)
+                r = login_with(key, CONTROL_USER)
+                self.assertEqual(r.returncode, 0, f"the key didn't work from a root-owned file: {r.stderr!r}")
             finally:
-                run(HEAD, f"sudo tee {listed} >/dev/null", input=before)
-            self.assertEqual(run(HEAD, f"sudo cat {listed}").stdout, before, "admin key file not restored")
+                # A copy put in place with mv: the file is never empty, and a failed copy changes nothing.
+                run(HEAD, f"sudo install -m 0644 -o root -g root /dev/stdin {listed}.restore && "
+                          f"sudo mv {listed}.restore {listed}", input=before.stdout)
+            self.assertEqual(run(HEAD, f"sudo cat {listed}").stdout, before.stdout, f"{listed} not restored")
 
             run(HEAD, f"echo {shlex.quote(pub)} >> {own} && chmod 600 {own}")
             try:

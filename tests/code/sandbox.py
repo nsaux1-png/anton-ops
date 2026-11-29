@@ -85,8 +85,10 @@ customers:
       - {ADMIN_KEY}
 """)
         shutil.copy(os.path.join(REPO, "config", "rates.yml"), os.path.join(self.root, "config", "rates.yml"))
-        for name in ("ansible/site.yml", "ansible/upgrade.yml", "config/nodes.yml"):
+        for name in ("ansible/site.yml", "ansible/upgrade.yml"):
             self.write(name, "")
+        # The real inventory: the fake Ansible ignores it, and the welcome message reads the login address.
+        shutil.copy(os.path.join(REPO, "config", "nodes.yml"), os.path.join(self.root, "config", "nodes.yml"))
         bin_dir = os.path.join(base, "bin")
         os.mkdir(bin_dir)
         for name, body in (("ansible-playbook", FAKE_PLAYBOOK), ("ansible", FAKE_ANSIBLE), ("sudo", FAKE_SUDO)):

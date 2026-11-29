@@ -4,7 +4,8 @@
 # - The other machines also take the head node's own key for head_admin, which ./cluster, Ansible and the
 #   tests log in with. Ansible reaches the compute nodes with that key, so the key files are written
 #   before sshd is told to read them, and a fresh login is tried at the end; if it fails, the previous
-#   sshd settings are put back over the connection Ansible still has open.
+#   sshd settings and head_admin's previous key file are put back over the connection Ansible still has
+#   open. head_admin's key file is never deleted, and ./cluster refuses an admins.yml without head_admin.
 # - Key files of removed admins and customers are deleted. Cockpit's port is closed on the outside.
 # - No root logins over SSH, no passwords, no keyboard-interactive, no Kerberos (GSSAPI).
 - name: Folder for SSH keys
@@ -15,27 +16,16 @@
     group: root
     mode: "0755"
 
+# From the private key itself (ssh-keygen -y), not the .pub file next to it, which could be stale: the key
+# Ansible really logs in with is the one that must be on the other machines.
 - name: The head node's own key for {{ head_admin }}
-  ansible.builtin.slurp:
-    src: "~{{ head_admin }}/.ssh/id_ed25519.pub"
+  ansible.builtin.shell: ssh-keygen -y -f ~/.ssh/id_ed25519   # ./cluster runs as head_admin, so ~ is theirs
   delegate_to: "{{ groups['head'][0] }}"
+  become: false
   run_once: true
+  changed_when: false
+  check_mode: false
   register: head_admin_key
-
-- name: Admin keys (config/admins.yml)
-  ansible.builtin.copy:
-    dest: "/etc/ssh/authorized_keys/{{ item.key }}"
-    content: "{{ (['# Managed by Ansible (ansible/roles/admin_access), SOP-108. Edit config/admins.yml instead.']
-                  + item.value['keys'] + head_key) | join('\n') ~ '\n' }}"
-    owner: root
-    group: root
-    mode: "0644"
-  vars:
-    head_key: "{{ [head_admin_key.content | b64decode | trim]
-                  if (item.key == head_admin and inventory_hostname not in groups['head']) else [] }}"
-  loop: "{{ admin_accounts | dict2items }}"
-  loop_control:
-    label: "{{ item.key }}"
 
 - name: No SSH key file for root
   ansible.builtin.file:
@@ -57,7 +47,7 @@
     state: absent
   loop: "{{ key_files.files | map(attribute='path') | reject('in', wanted) | sort }}"
   vars:
-    wanted: "{{ (admin_accounts.keys() | list
+    wanted: "{{ (admin_accounts.keys() | list + [head_admin]
                  + accounts.users | selectattr('status', 'equalto', 'active') | map(attribute='name') | list)
                 | map('regex_replace', '^', '/etc/ssh/authorized_keys/') | list }}"
 
@@ -70,7 +60,8 @@
     permanent: true
     immediate: true
 
-# The previous settings, so a failed change or login check below can put them back.
+# The previous settings and the head admin's key file, so a failed change or login check below can put
+# them back.
 - name: Current sshd login settings (for a rollback)
   ansible.builtin.slurp:
     src: /etc/ssh/sshd_config.d/01-cluster-logins.conf
@@ -78,12 +69,34 @@
   failed_when: false
   check_mode: false
 
+- name: Current key file of {{ head_admin }} (for a rollback)
+  ansible.builtin.slurp:
+    src: "/etc/ssh/authorized_keys/{{ head_admin }}"
+  register: old_head_admin_keys
+  failed_when: false
+  check_mode: false
+
 # sshd uses the first value it reads for each setting. This file is read first (sshd_config includes
 # sshd_config.d/*.conf at its top, and 01 sorts before 50-redhat.conf), so it wins outside Match blocks.
 # PerSourcePenalties: sshd itself slows down an address after refused logins. anton's own addresses are
 # exempt, as in fail2ban: the tests' refused logins come from them, and so do Ansible and the health check.
-- name: sshd logins, keys only, checked by a fresh login
+- name: Admin keys and sshd logins, keys only, checked by a fresh login
   block:
+    - name: Admin keys (config/admins.yml)
+      ansible.builtin.copy:
+        dest: "/etc/ssh/authorized_keys/{{ item.key }}"
+        content: "{{ (['# Managed by Ansible (ansible/roles/admin_access), SOP-108. Edit config/admins.yml instead.']
+                      + item.value['keys'] + head_key) | join('\n') ~ '\n' }}"
+        owner: root
+        group: root
+        mode: "0644"
+      vars:
+        head_key: "{{ [head_admin_key.stdout | trim]
+                      if (item.key == head_admin and inventory_hostname not in groups['head']) else [] }}"
+      loop: "{{ admin_accounts | dict2items }}"
+      loop_control:
+        label: "{{ item.key }}"
+
     - name: sshd logins, keys only
       ansible.builtin.copy:
         dest: /etc/ssh/sshd_config.d/01-cluster-logins.conf
@@ -109,11 +122,13 @@
       changed_when: false
       check_mode: false
 
-    - name: Reload sshd with the new settings
+    # Every run, not only when the file changed: a run stopped between the copy and the reload must not
+    # leave sshd on the old settings. Open sessions survive a reload.
+    - name: Reload sshd with the current settings
       ansible.builtin.systemd:
         name: sshd
         state: reloaded
-      when: logins_conf is changed
+      changed_when: logins_conf is changed
 
     - name: A fresh login from the head node still works
       ansible.builtin.command: >-
@@ -126,6 +141,15 @@
   # Over the connection Ansible still has open: put the old settings back, so the machine can't be left
   # refusing the head node (douglas1 has no remote console yet).
   rescue:
+    - name: Put the previous key file of {{ head_admin }} back
+      ansible.builtin.copy:
+        dest: "/etc/ssh/authorized_keys/{{ head_admin }}"
+        content: "{{ old_head_admin_keys.content | b64decode }}"
+        owner: root
+        group: root
+        mode: "0644"
+      when: old_head_admin_keys.content is defined
+
     - name: Put the previous sshd login settings back
       ansible.builtin.copy:
         dest: /etc/ssh/sshd_config.d/01-cluster-logins.conf
@@ -150,4 +174,4 @@
       ansible.builtin.fail:
         msg: >-
           The sshd change or the fresh login to {{ inventory_hostname }} failed (see above), so the previous
-          settings were put back. Check config/admins.yml and the head node's key, then apply again (SOP-108).
+          settings and {{ head_admin }}'s previous key file were put back. Check config/admins.yml and the head node's key, then apply again (SOP-108).

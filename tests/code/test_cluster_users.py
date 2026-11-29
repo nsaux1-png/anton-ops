@@ -48,6 +48,30 @@ class UserCommands(unittest.TestCase):
         self.assertIn("Done and settled.", r.stdout)
         self.assertEqual(self.git("status", "--porcelain"), "")
 
+    def test_user_add_prints_the_welcome_message_to_send(self):
+        r = self.cluster("user", "add", "c4821", "--name", "Bob Smith", "--email", "bob@acme.example",
+                         "--key", NEW_KEY, "--yes")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        [name] = [u for u in self.customers()["c4821"]["users"] if u != "kx47"]
+        self.assertIn("Send this to bob@acme.example", r.stdout)
+        self.assertIn(f"Username:   {name}", r.stdout)
+        self.assertRegex(r.stdout, rf"ssh -p [0-9]+ {name}@")
+        again = self.cluster("user", "welcome", name)
+        self.assertEqual(again.returncode, 0, again.stderr)
+        self.assertIn(f"/cluster/home/{name}", again.stdout)
+
+    def test_a_dry_run_prints_no_welcome(self):
+        r = self.cluster("user", "add", "c4821", "--name", "X", "--email", "x@y.example", "--key", NEW_KEY, "--dry-run")
+        self.assertEqual(r.returncode, 0, r.stdout)
+        self.assertNotIn("Send this to", r.stdout)
+
+    def test_ask_for_key_and_welcome_for_unknown_user(self):
+        r = self.cluster("user", "ask-for-key")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn("ssh-keygen -t ed25519", r.stdout)
+        r = self.cluster("user", "welcome", "nobody")
+        self.assertEqual(r.returncode, 2)
+
     def test_user_add_to_unknown_customer_changes_nothing(self):
         before = self.commits()
         r = self.cluster("user", "add", "c7777", "--name", "X", "--email", "x@y.example", "--key", KEY, "--yes")
@@ -124,6 +148,35 @@ class UserCommands(unittest.TestCase):
         self.assertIn("only key", r.stdout)
         self.assertEqual(self.git("status", "--porcelain"), "")
 
+    def test_windows_key_files_utf16_and_putty_are_read(self):
+        import subprocess
+        os.makedirs(self.box.test_keys, exist_ok=True)
+        utf16 = os.path.join(self.box.test_keys, "win.pub")
+        with open(utf16, "w", encoding="utf-16") as f:          # what PowerShell's ">" writes
+            f.write(PHONE_KEY + "\r\n")
+        openssh = os.path.join(self.box.test_keys, "new.pub")
+        with open(openssh, "w") as f:
+            f.write(NEW_KEY + "\n")
+        putty = subprocess.run(["ssh-keygen", "-e", "-f", openssh], capture_output=True, text=True, check=True).stdout
+        self.assertIn("BEGIN SSH2 PUBLIC KEY", putty)
+        putty_file = os.path.join(self.box.test_keys, "putty.pub")
+        with open(putty_file, "w") as f:
+            f.write(putty)
+        r = self.cluster("user", "add", "c4821", "--name", "Win", "--email", "w@acme.example",
+                         "--key-file", utf16, "--key-file", putty_file, "--yes")
+        self.assertEqual(r.returncode, 0, r.stdout)
+        [name] = [u for u in self.customers()["c4821"]["users"] if u != "kx47"]
+        keys = self.customers()["c4821"]["users"][name]["ssh_keys"]
+        self.assertEqual(keys[0], PHONE_KEY)
+        self.assertEqual(" ".join(keys[1].split()[:2]), " ".join(NEW_KEY.split()[:2]))
+
+    def test_a_key_cut_short_is_refused(self):
+        kind, data, _ = NEW_KEY.split(" ", 2)
+        r = self.cluster("user", "add", "c4821", "--name", "X", "--email", "x@y.example",
+                         "--key", f"{kind} {data[:-12]} cut", "--yes")
+        self.assertEqual(r.returncode, 2, r.stdout)
+        self.assertIn("doesn't look like an SSH public key", r.stdout)
+
     def test_test_users_keys_arent_set_by_hand(self):
         r = self.cluster("user", "key", "add", "zz01", "--key", PHONE_KEY, "--yes")
         self.assertEqual(r.returncode, 2, r.stdout)
@@ -193,6 +246,32 @@ class UserCommands(unittest.TestCase):
         r = self.cluster("user", "suspend", "kx47", "--yes")
         self.assertEqual(r.returncode, 2)
         self.assertIn("uncommitted", r.stdout)
+
+    def test_user_show_gives_each_price_and_where_it_comes_from(self):
+        text = self.box.read("config/customers.yml").replace(
+            "        name: Alice\n", "        name: Alice\n        discount_percent: 10\n").replace(
+            "    name: Acme\n", "    name: Acme\n    rates:\n      cpu_core_hour: 0.03\n")
+        self.box.write("config/customers.yml", text)
+        self.git("commit", "-qam", "prices")
+        r = self.cluster("user", "show", "kx47", "--json")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        info = json.loads(r.stdout)
+        self.assertEqual(info["prices"]["gpu_hour.rtx5070ti"]["from"], "the user's discount (10%) off the default")
+        self.assertEqual(info["prices"]["cpu_core_hour"]["from"], "the user's discount (10%) off the default")
+        self.assertEqual(info["prices"]["storage_gb_month"]["from"], "the default")
+        self.assertTrue(info["keys"][0].startswith("SHA256:"))
+        self.assertEqual(self.cluster("user", "set", "kx47", "discount_percent", "20", "--yes").returncode, 0)
+        self.assertEqual(self.customers()["c4821"]["users"]["kx47"]["discount_percent"], 20)
+
+    def test_a_users_storage_price_is_refused_before_anything_changes(self):
+        text = self.box.read("config/customers.yml").replace(
+            "        name: Alice\n", "        name: Alice\n        rates:\n          storage_gb_month: 0.01\n")
+        self.box.write("config/customers.yml", text)
+        self.git("commit", "-qam", "bad user price")
+        r = self.cluster("apply", "--yes")
+        self.assertEqual(r.returncode, 2, r.stdout)
+        self.assertIn("user kx47 (c4821): user's rates: storage is the company's price", r.stdout)
+        self.assertEqual(self.box.calls_made(), [])
 
     def test_listings(self):
         r = self.cluster("user", "list", "--json")

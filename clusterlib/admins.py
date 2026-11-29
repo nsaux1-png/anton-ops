@@ -56,8 +56,9 @@ def customer_keys(customers):
     return found
 
 
-def problems(admins, customers):
-    """Everything wrong with a parsed admins.yml, given the parsed customers.yml. Empty means fine."""
+def problems(admins, customers, head_admin=None):
+    """Everything wrong with a parsed admins.yml, given the parsed customers.yml and the account ./cluster and
+    Ansible run as (config/nodes.yml head_admin), which must be listed. Empty means fine."""
     found = []
     extra = set(admins) - {"admins"}
     if extra:
@@ -67,6 +68,9 @@ def problems(admins, customers):
         found.append("admins: must list at least one admin account")
         return found
 
+    if head_admin and head_admin not in accounts:
+        found.append(f"admins: {head_admin} must stay listed (config/nodes.yml head_admin): ./cluster, Ansible and "
+                     f"the tests log in to the other machines as it")
     customer_users = {u for c in (customers.get("customers") or {}).values() for u in ((c or {}).get("users") or {})}
     customer_codes = set(customers.get("customers") or {})
     taken = customer_keys(customers)
@@ -110,8 +114,13 @@ def problems(admins, customers):
     return found
 
 
-def check(admins, customers):
-    found = problems(admins, customers)
+def head_admin(nodes_file=os.path.join(REPO, "config", "nodes.yml")):
+    with open(nodes_file) as f:
+        return (((yaml.safe_load(f) or {}).get("all") or {}).get("vars") or {}).get("head_admin")
+
+
+def check(admins, customers, head_admin=None):
+    found = problems(admins, customers, head_admin)
     if found:
         raise AdminsError("admins.yml has problems:\n  - " + "\n  - ".join(found))
     return admins

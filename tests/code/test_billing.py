@@ -77,6 +77,53 @@ class Prices(unittest.TestCase):
         with self.assertRaises(b.BillingError):
             b.customer_prices(d, {"discount_percent": 120})
 
+    def test_a_users_own_prices_most_specific_setting_wins(self):
+        d = b.default_prices_at(RATES, T0)                                  # GPU 0.50, CPU 0.02, storage 0.05
+        company = {"discount_percent": 20, "rates": {"cpu_core_hour": "0.03"}}
+        gpu = lambda p: p["gpu_hour"]["rtx5070ti"]
+        # no user settings: exactly the company's prices
+        self.assertEqual(b.customer_prices(d, company, {}), b.customer_prices(d, company))
+        self.assertEqual(b.customer_prices(d, company, None), b.customer_prices(d, company))
+        # the user's discount replaces the company's, off the default price
+        p = b.customer_prices(d, company, {"discount_percent": 50})
+        self.assertEqual(gpu(p), 250_000)
+        # ... and beats the company's own fixed price too: it's more specific
+        self.assertEqual(p["cpu_core_hour"], 10_000)
+        # the user's own fixed price beats everything
+        p = b.customer_prices(d, company, {"discount_percent": 50, "rates": {"gpu_hour.rtx5070ti": "0.45"}})
+        self.assertEqual(gpu(p), 450_000)
+        self.assertEqual(p["cpu_core_hour"], 10_000)
+        # storage is always the company's: its files share one limit
+        self.assertEqual(p["storage_gb_month"], b.customer_prices(d, company)["storage_gb_month"])
+        self.assertEqual(p["storage_gb_month"], 40_000)
+        # a user discount of 0 means "full default price", not "no setting"
+        self.assertEqual(gpu(b.customer_prices(d, company, {"discount_percent": 0})), 500_000)
+
+    def test_where_each_price_comes_from(self):
+        d = b.default_prices_at(RATES, T0)
+        company = {"discount_percent": 20, "rates": {"cpu_core_hour": "0.03"}}
+        got = b.price_breakdown(d, company, {"rates": {"gpu_hour.rtx5070ti": "0.45"}})
+        self.assertEqual(got["gpu_hour.rtx5070ti"], (450_000, "the user's own price"))
+        self.assertEqual(got["cpu_core_hour"], (30_000, "the company's own price"))
+        self.assertEqual(got["storage_gb_month"], (40_000, "the company's discount (20%) off the default"))
+        got = b.price_breakdown(d, {}, {"discount_percent": 10})
+        self.assertEqual(got["gpu_hour.rtx5070ti"], (450_000, "the user's discount (10%) off the default"))
+        self.assertEqual(got["storage_gb_month"], (50_000, "the default"))
+        self.assertEqual(b.price_breakdown(d, {})["cpu_core_hour"], (20_000, "the default"))
+
+    def test_bad_user_prices_are_refused(self):
+        d = b.default_prices_at(RATES, T0)
+        for user, words in [({"rates": {"storage_gb_month": "0.01"}}, "storage is the company's price"),
+                            ({"rates": {"gpu_hour.h100": "2"}}, "no GPU model 'h100'"),
+                            ({"rates": {"shoes": "2"}}, "unknown price"),
+                            ({"rates": {"cpu_core_hour": "-1"}}, "negative"),
+                            ({"discount_percent": 101}, "discount_percent"),
+                            ({"discount_percent": "10"}, "discount_percent"),
+                            ({"rates": ["gpu"]}, "rates must be")]:
+            with self.subTest(user=user):
+                with self.assertRaisesRegex(b.BillingError, words):
+                    b.customer_prices(d, {}, user)
+
     def test_unit_prices(self):
         p = b.default_prices_at(RATES, T0)
         self.assertEqual(b.unit_hour_price(p, RATES, "gpu"), 50_000)    # 0.50 per GPU-hour / 10 units

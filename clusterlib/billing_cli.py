@@ -49,10 +49,26 @@ def run(*args):
 # --- hourly ---------------------------------------------------------------------------------------
 
 def sync_prices(ledger, customers, rates, now, say):
+    """Record each customer's prices and each of its users' own (the most specific setting wins:
+    billing.price_breakdown), whenever they change. Every user gets their own history, so a user's price
+    can't lag behind their company's."""
+    defaults = billing.default_prices_at(rates, now)
     for code, c in customers["customers"].items():
-        prices = billing.customer_prices(billing.default_prices_at(rates, now), c)
+        prices = billing.customer_prices(defaults, c)
         if ledger.record_prices(code, prices, now):
             say(f"prices {code}: recorded {json.dumps(prices, sort_keys=True)}")
+        for username, u in (c.get("users") or {}).items():
+            mine = billing.customer_prices(defaults, c, u)
+            if ledger.record_prices(ledger.user_key(code, username), mine, now):
+                say(f"prices {code}/{username}: recorded {json.dumps(mine, sort_keys=True)}")
+
+
+def highest_user_unit_price(ledger, code, customer, rates, now):
+    """The dearest unit-hour price anyone in the customer pays: its credit limit in Slurm is worked out at
+    this, so no one can run past the balance."""
+    partitions = list((rates.get("partitions") or {}).keys())
+    lists = [ledger.prices_at(code, now)] + [ledger.user_prices_at(code, u, now) for u in (customer.get("users") or {})]
+    return max(billing.highest_unit_hour_price(p, rates, partitions) for p in lists if p)
 
 
 def storage_usage(uids):
@@ -109,7 +125,8 @@ def charge_jobs(ledger, customers, rates, now, say):
             continue
         started = local_to_utc(j["start"])
         if ledger.job(j["db_index"]) is None:
-            prices = ledger.prices_at(j["account"], started) or ledger.prices_at(j["account"], now)
+            prices = (ledger.user_prices_at(j["account"], j["user"], started)
+                      or ledger.user_prices_at(j["account"], j["user"], now))     # each job at its user's price
             ledger.record_job(j["db_index"], j["job_id"], j["account"], j["user"], j["partition"], j["units"],
                               billing.unit_hour_price(prices, rates, j["partition"]), started)
         ended = local_to_utc(j["end"]) if j["state"] not in ("RUNNING", "SUSPENDED", "REQUEUED") else None
@@ -145,7 +162,6 @@ def sync_slurm_limits(ledger, customers, rates, now, say):
     """Each customer's QOS limit = billing-minutes used so far + what their available credit buys."""
     usage = qos_usage()
     existing = set(usage)
-    partitions = list((rates.get("partitions") or {}).keys())
     for code in customers["customers"]:
         qos = QOS_PREFIX + code
         if qos not in existing:
@@ -159,9 +175,8 @@ def sync_slurm_limits(ledger, customers, rates, now, say):
             run("sacctmgr", "-i", "modify", "account", "where", f"name={code}", "set", f"QOS={qos}",
                 f"DefaultQOS={qos}")
             say(f"slurm: account {code} uses QOS {qos}")
-        prices = ledger.prices_at(code, now)
         limit = billing.qos_limit(usage[qos][1], ledger.balance(code, now)["available"],
-                                  billing.highest_unit_hour_price(prices, rates, partitions))
+                                  highest_user_unit_price(ledger, code, customers["customers"][code], rates, now))
         if usage[qos][0] != limit:
             run("sacctmgr", "-i", "modify", "qos", qos, "set", f"GrpTRESMins=billing={limit}")
             say(f"slurm: {qos} limit {usage[qos][0]} -> {limit} billing-minutes")
@@ -317,7 +332,7 @@ def cmd_check(args, ledger, customers, uids, rates):
             continue
         if record is None:
             started = local_to_utc(datetime.datetime.fromisoformat(f[6]))
-            price = billing.unit_hour_price(ledger.prices_at(f[2], started), rates, f[4])
+            price = billing.unit_hour_price(ledger.user_prices_at(f[2], f[3], started), rates, f[4])   # f[3]: the user
         else:
             price = record["unit_hour_price"]
             if not record["refunded"]:
@@ -373,10 +388,11 @@ def cmd_customer_view(args, ledger, customers, uids, rates):
                       + ("  refunded" if r["refunded"] else ""))
             print(f"  Total {billing.show(sum(r['charged'] for r in rows if not r['refunded']))}")
     elif args.what == "prices":
-        history = ledger.price_history(code)
+        history = ledger.user_price_history(code, user)      # only the prices that apply to this person
         if args.json:
             print(json.dumps([{"from": t.isoformat(), "prices": p} for t, p in history], indent=2))
         else:
+            print(f"Prices for {user} ({code}), in credits, and from when (UTC). Storage is your company's price.")
             for t, p in history:
                 gpus = ", ".join(f"{m} {billing.show(v)}/GPU-hour" for m, v in sorted(p["gpu_hour"].items()))
                 print(f"  from {t:%Y-%m-%d %H:%M} UTC: {gpus}; CPU {billing.show(p['cpu_core_hour'])}/core-hour; "

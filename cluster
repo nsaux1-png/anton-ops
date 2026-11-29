@@ -11,6 +11,7 @@ not confirmed). A refused run changes nothing.
 import argparse
 import datetime
 import getpass
+import json
 import os
 import re
 import socket
@@ -18,11 +19,12 @@ import subprocess
 import sys
 import time
 import traceback
+from decimal import Decimal
 
 REPO = os.path.dirname(os.path.realpath(__file__))
 sys.path.insert(0, REPO)
 
-from clusterlib import admins, billing, config as cfg   # noqa: E402
+from clusterlib import admins, billing, config as cfg, welcome   # noqa: E402
 
 ANSIBLE_DIR = os.path.join(REPO, "ansible")
 INVENTORY = os.path.join(REPO, "config", "nodes.yml")
@@ -177,7 +179,26 @@ def cmd_upgrade(args, log):
     return run_playbook(args, log, "upgrade.yml")
 
 
+def lock_playbook_runs(log):
+    """One playbook run at a time: two at once, with different customers.yml, could undo each other (an
+    older run deleting a key file a newer one just wrote). Held until this command exits."""
+    import fcntl
+    path = os.path.join(LOG_DIR, "apply.lock")
+    f = open(path, "a+")
+    try:
+        fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+        f.seek(0)
+        raise Refused(f"Another ./cluster run is changing the machines ({f.read().strip() or 'see ./cluster runs'}). "
+                      f"Wait for it to finish, then run this again.") from None
+    f.truncate(0)
+    f.write(f"pid {os.getpid()}: ./cluster {' '.join(log.argv)}, by {log.operator}")
+    f.flush()
+    log.lock = f   # kept open (and locked) for the rest of the command
+
+
 def run_playbook(args, log, playbook_file):
+    lock_playbook_runs(log)
     if log.uncommitted and not args.allow_dirty:
         raise Refused("The repo has uncommitted changes. Commit them first, so this run matches a commit "
                       "(or pass --allow-dirty for a discovery run; the diff goes in the log).")
@@ -349,7 +370,7 @@ def commit(log, message, paths):
 
 
 def check_prices(config):
-    """rates.yml is sound, and every customer's own prices or discount can be worked out from it."""
+    """rates.yml is sound, and every customer's and user's own prices or discount can be worked out from it."""
     import datetime
     import yaml
     with open(os.path.join(REPO, "config", "rates.yml")) as f:
@@ -363,6 +384,11 @@ def check_prices(config):
             billing.customer_prices(billing.default_prices_at(rates, today), c)
         except billing.BillingError as e:
             raise billing.BillingError(f"customer {code}: {e}") from None
+        for username, u in (c.get("users") or {}).items():
+            try:
+                billing.customer_prices(billing.default_prices_at(rates, today), c, u)
+            except billing.BillingError as e:
+                raise billing.BillingError(f"user {username} ({code}): {e}") from None
 
 
 def prepare_config(log):
@@ -371,7 +397,7 @@ def prepare_config(log):
     try:
         config = cfg.check(cfg.load())
         check_prices(config)
-        admins.check(admins.load(), config)
+        admins.check(admins.load(), config, admins.head_admin(INVENTORY))
     except (cfg.ConfigError, billing.BillingError, admins.AdminsError) as e:
         raise Refused(str(e)) from None
     uids, added = cfg.allocate(config, cfg.load_uids())
@@ -418,12 +444,32 @@ def change_config(args, log, message, edit):
     return run_playbook(args, log, "site.yml")
 
 
+def read_key_file(path):
+    """A .pub file's text as OpenSSH writes it. Windows users send UTF-16 files (PowerShell's ">") and PuTTY's
+    own format ("---- BEGIN SSH2 PUBLIC KEY ----"): both are turned into the one OpenSSH line."""
+    with open(path, "rb") as f:
+        raw = f.read()
+    if raw.startswith((b"\xff\xfe", b"\xfe\xff")):
+        text = raw.decode("utf-16")
+    else:
+        try:
+            text = raw.decode("utf-8-sig")
+        except UnicodeDecodeError:
+            raise Refused(f"{path} isn't a text file: ask for the .pub file the key came with") from None
+    if "BEGIN SSH2 PUBLIC KEY" in text:
+        r = subprocess.run(["ssh-keygen", "-i", "-m", "RFC4716", "-f", path], capture_output=True, text=True)
+        if r.returncode != 0:
+            raise Refused(f"{path} looks like a PuTTY key but ssh-keygen can't read it: {r.stderr.strip()}")
+        comment = re.search(r'^Comment:\s*"?([^"\n]*)"?', text, re.M)
+        return r.stdout.strip() + (f" {comment.group(1).strip()}" if comment else "")
+    return text
+
+
 def read_keys(args):
     """The SSH public keys from --key and --key-file (each can be given more than once): one per device."""
     keys = [k.strip() for k in (args.key or [])]
     for path in args.key_file or []:
-        with open(path) as f:
-            text = f.read()
+        text = read_key_file(path)
         if "PRIVATE KEY" in text:
             raise Refused(f"{path} is a private key. Never send or store it: ask for the .pub file instead.")
         lines = [line.strip() for line in text.splitlines() if line.strip() and not line.startswith("#")]
@@ -457,11 +503,68 @@ def cmd_user_add(args, log):
     if args.max_gpus is not None:
         fields["max_gpus"] = args.max_gpus
     log.say(f"New user: {username} (customer {args.customer})")
-    return change_config(args, log, f"Add user {username} to {args.customer}",
+    code = change_config(args, log, f"Add user {username} to {args.customer}",
                          lambda text: cfg.add_user_text(text, args.customer, username, fields))
+    if code == EXIT_OK and not args.dry_run:
+        log.say(f"\n-- Send this to {args.email} (again any time: ./cluster user welcome {username}):\n")
+        log.say(welcome.welcome_text(welcome.site(INVENTORY), username, cfg.load()))
+    return code
 
 
-USER_SETTABLE = {"name": str, "email": str, "role": str, "max_gpus": int}   # keys: ./cluster user key
+def cmd_user_show(args, log):
+    """One user, as an admin sees them: account, keys, and each price with where it comes from."""
+    import yaml
+    config = cfg.load()
+    code, u = cfg.find_user(config, args.user)
+    c = config["customers"][code]
+    with open(os.path.join(REPO, "config", "rates.yml")) as f:
+        rates = yaml.safe_load(f)
+    today = datetime.date.today()
+    breakdown = billing.price_breakdown(billing.default_prices_at(rates, today), c, u)
+    info = {
+        "user": args.user, "customer": code, "company": c["name"], "role": u.get("role", "user"),
+        "status": u.get("status", "active"),
+        "max_gpus": u.get("max_gpus", config["defaults"]["max_gpus"]),
+        "keys": [f"{cfg.fingerprint(k)} {cfg.key_comment(k)}".strip() for k in u.get("ssh_keys") or []]
+                or [f"test key {u.get('ssh_key_file')}"],
+        "prices": {k: {"price": billing.show(v) if v % 10_000 == 0 else str(Decimal(v) / 1_000_000), "from": src}
+                   for k, (v, src) in breakdown.items()},
+        "prices_on": today.isoformat(),
+    }
+    if args.json:
+        print(json.dumps(info, indent=2))
+        return EXIT_OK
+    gpus = f"{info['max_gpus']} GPU" + ("" if info["max_gpus"] == 1 else "s")
+    print(f"{args.user}: {info['company']} ({code}), {info['role']}, {info['status']}, up to {gpus}")
+    print("SSH keys:")
+    for k in info["keys"]:
+        print(f"  {k}")
+    print(f"Prices on {info['prices_on']} (credits; storage is the company's):")
+    for k, p in info["prices"].items():
+        print(f"  {k:<22} {p['price']:>10}   {p['from']}")
+    return EXIT_OK
+
+
+def cmd_user_welcome(args, log):
+    """The welcome message for an existing user, to send them."""
+    try:
+        print(welcome.welcome_text(welcome.site(INVENTORY), args.user, cfg.load()))
+    except welcome.WelcomeError as e:
+        raise cfg.ConfigError(str(e)) from None
+    return EXIT_OK
+
+
+def cmd_user_ask_for_key(args, log):
+    """What to send someone before their account exists: how to make an SSH key, and what to send back."""
+    try:
+        print(welcome.access_request_text(welcome.site(INVENTORY)))
+    except welcome.WelcomeError as e:
+        raise cfg.ConfigError(str(e)) from None
+    return EXIT_OK
+
+
+USER_SETTABLE = {"name": str, "email": str, "role": str, "max_gpus": int,   # keys: ./cluster user key
+                 "discount_percent": int}                                   # own prices: rates: in customers.yml
 CUSTOMER_SETTABLE = {"name": str, "billing_email": str, "storage_gb": int, "max_gpus": int, "discount_percent": int}
 
 
@@ -656,7 +759,7 @@ def build_parser():
         p.add_argument("--yes", action="store_true", help="don't ask (for cron and agents)")
         p.set_defaults(limit=None, tags=None, allow_dirty=False)
 
-    p = sub.add_parser("user", help="customers' users: add, set, key, suspend, resume, remove, list")
+    p = sub.add_parser("user", help="customers' users: ask-for-key, add, welcome, set, key, suspend, resume, remove, list")
     users = p.add_subparsers(dest="action", required=True, metavar="action")
     q = users.add_parser("add", help="add a user to a customer (picks the username)")
     q.add_argument("customer")
@@ -697,6 +800,15 @@ def build_parser():
         q.add_argument("user")
         change_options(q)
         q.set_defaults(func=cmd_user_status(status))
+    q = users.add_parser("show", help="one user: account, keys, and each price with where it comes from")
+    q.add_argument("user")
+    q.add_argument("--json", action="store_true")
+    q.set_defaults(func=cmd_user_show, readonly=True)
+    q = users.add_parser("welcome", help="print a user's welcome message (username, how to log in), to send them")
+    q.add_argument("user")
+    q.set_defaults(func=cmd_user_welcome, readonly=True)
+    q = users.add_parser("ask-for-key", help="print the message asking a new person for their SSH key (how to make one)")
+    q.set_defaults(func=cmd_user_ask_for_key, readonly=True)
     q = users.add_parser("list", help="list users")
     q.add_argument("customer", nargs="?")
     q.add_argument("--json", action="store_true")

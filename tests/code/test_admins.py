@@ -63,6 +63,15 @@ class Checks(unittest.TestCase):
         self.assertProblem(with_admin(keys=["-----BEGIN OPENSSH PRIVATE KEY-----"]), "doesn't look like")
         self.assertProblem(with_admin(keys=[42]), "doesn't look like")
 
+    def test_the_head_nodes_admin_must_stay_listed(self):
+        # Removing it would delete its key file everywhere and lock ./cluster and Ansible out.
+        self.assertEqual(admins.problems(GOOD, CUSTOMERS, "papaya"), [])
+        found = admins.problems({"admins": {"albert": {"name": "A", "keys": [MAC]}}}, CUSTOMERS, "papaya")
+        self.assertTrue(any("papaya must stay listed" in p for p in found), found)
+
+    def test_the_real_head_admin_is_read_from_the_inventory(self):
+        self.assertEqual(admins.head_admin(), "papaya")
+
     def test_root_is_never_an_admin_account(self):
         self.assertProblem({"admins": {"root": {"name": "x", "keys": [MAC]}}}, "root never logs in")
 
@@ -96,7 +105,7 @@ class Checks(unittest.TestCase):
 
 class RealFile(unittest.TestCase):
     def test_the_repos_admins_file_passes_with_the_repos_customers(self):
-        self.assertEqual(admins.problems(admins.load(), cfg.load()), [])
+        self.assertEqual(admins.problems(admins.load(), cfg.load(), admins.head_admin()), [])
 
 
 if __name__ == "__main__":

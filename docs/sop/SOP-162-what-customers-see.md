@@ -8,7 +8,7 @@ Four commands on the login node, each showing **only the caller's own** data (`s
 |---|---|
 | `credits` | Available credit, unpaid charges, and each credit batch with its expiry date. **Managers** (`role: manager`) also get the month's statement. |
 | `myusage` | Jobs started this month: run time, size, and what each cost. Managers see all their customer's users; others see only their own jobs. |
-| `prices` | Their prices now and every earlier price, each with the date it took effect. |
+| `prices` | **Their own** prices now and every earlier one, each with the date it took effect: only what applies to the person asking, never a colleague's (not even for a manager). Storage is the company's price. |
 | `mystorage` | Current use, their limit, this month's peak and what it costs. |
 
 **How they're kept private:** each command runs `sudo -n /usr/local/sbin/cluster-billing customer-view …`. That's the **only** thing customers may run with sudo (`/etc/sudoers.d/50-cluster-customer-views`). The tool takes who's asking from sudo itself (`SUDO_USER`), never from the command line, and refuses anyone who isn't a customer.

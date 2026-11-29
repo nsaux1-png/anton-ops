@@ -96,6 +96,24 @@ class Checking(unittest.TestCase):
         self.assertProblem(SAMPLE.replace(f"        ssh_keys:\n          - {KEY}\n", f"        ssh_key: {KEY}\n"),
                            "ssh_key is now ssh_keys")
 
+    def test_a_key_must_be_whole_and_its_comment_plain_text(self):
+        kind, data, _ = OTHER.split(" ", 2)
+        self.assertFalse(cfg.is_public_key(f"{kind} {data[:-8]} cut short"))
+        self.assertFalse(cfg.is_public_key("ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAA laptop"))      # the type, no key
+        self.assertFalse(cfg.is_public_key(OTHER + "\x1b[2J"))                                 # terminal escapes
+        self.assertFalse(cfg.is_public_key('command="/bin/sh" ' + OTHER))                     # options
+        self.assertFalse(cfg.is_public_key(OTHER + "\nssh-ed25519 AAAA second"))
+        self.assertTrue(cfg.is_public_key(OTHER))
+        # every type ssh-keygen makes here
+        import os, subprocess, tempfile
+        with tempfile.TemporaryDirectory() as d:
+            for kind, bits in [("ed25519", None), ("rsa", "2048"), ("ecdsa", "256"), ("ecdsa", "384"), ("ecdsa", "521")]:
+                path = os.path.join(d, f"{kind}{bits}")
+                subprocess.run(["ssh-keygen", "-q", "-t", kind, *(["-b", bits] if bits else []), "-N", "", "-C",
+                                "me@laptop", "-f", path], check=True)
+                with open(path + ".pub") as f:
+                    self.assertTrue(cfg.is_public_key(f.read().strip()), (kind, bits))
+
     def test_a_key_is_never_shared_between_people(self):
         shared = SAMPLE.replace("    users: {}\n", f"    users:\n      bt82:\n        name: Bob\n        email: b@x.example\n"
                                                     f"        ssh_keys: [\"{KEY.rsplit(' ', 1)[0]} bob's copy\"]\n")
@@ -279,6 +297,14 @@ class TextEdits(unittest.TestCase):
     def test_add_a_key_to_the_last_user_in_the_file(self):
         text = SAMPLE.replace("  c5000:\n    name: Empty Co\n    users: {}\n", "")
         out = cfg.add_user_key_text(text, "kx47", PHONE)
+        self.assertEqual(cfg.find_user(cfg.parse(out), "kx47")[1]["ssh_keys"], [KEY, PHONE])
+
+    def test_a_new_key_never_lands_under_the_next_customers_comment(self):
+        text = SAMPLE.replace("        max_gpus: 6   # override\n", "").replace(
+            "  c5000:\n", "\n  # Empty Co, added later\n  c5000:\n")
+        out = cfg.add_user_key_text(text, "kx47", PHONE)
+        lines = out.splitlines()
+        self.assertLess(lines.index(f'          - "{PHONE}"'), lines.index("  # Empty Co, added later"))
         self.assertEqual(cfg.find_user(cfg.parse(out), "kx47")[1]["ssh_keys"], [KEY, PHONE])
 
     def test_remove_a_key_by_fingerprint_comment_or_key(self):

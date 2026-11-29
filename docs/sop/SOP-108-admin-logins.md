@@ -10,7 +10,9 @@
 - **Only current admins and active customer users have key files.** A removed admin's or customer's file is deleted on the next apply, so it can't keep working.
 - **SSH is the only way in from outside:** Cockpit's port is closed in the public firewall zone (Cockpit isn't running either).
 - fail2ban never bans anton's own addresses (the office address, the public address and the cluster network). A login through the public address from inside the office arrives from the public address itself; outsiders keep their own addresses and are banned as before. sshd's own penalties for refused logins (`PerSourcePenalties`, OpenSSH 9.8+) exempt the same addresses, so the tests' refused logins never slow down Ansible or the health check.
-- **A change that breaks logins is undone by itself.** After changing the settings, the role logs in afresh from anton to each other machine. If that fails, it puts the previous settings back over the connection it still has open, and stops.
+- **A change that breaks logins is undone by itself.** After writing the key files and settings, the role logs in afresh from anton to each other machine. If that fails, it puts the previous settings and `papaya`'s previous key file back over the connection it still has open, and stops. anton's key is read from its private key (`ssh-keygen -y`), not the `.pub` file next to it, which could be stale. sshd is reloaded on every run, so a run stopped halfway can't leave it on old settings.
+- **`papaya` must stay listed** (it's `head_admin` in `config/nodes.yml`): `./cluster` refuses an `admins.yml` without it, and its key file is never deleted. Removing it would lock `./cluster` and Ansible out of douglas1.
+- **One apply at a time:** `./cluster` holds a lock (`/var/log/cluster-ops/apply.lock`) while it changes the machines, so two runs with different config can't undo each other.
 
 Role: `ansible/roles/admin_access` (every machine), with `clusterlib/admins.py` checking the file. It writes `/etc/ssh/sshd_config.d/01-cluster-logins.conf`, checked with `sshd -t` before it's saved. sshd uses the first value it reads for each setting, and this file is read first, so it wins over `50-redhat.conf` and the rest of `sshd_config`. No `Match` block turns passwords back on.
 
@@ -44,7 +46,7 @@ Role: `ansible/roles/admin_access` (every machine), with `clusterlib/admins.py` 
   - the public port really is anton (same host key)
   - real SSH connections to the office address, the public address and each cluster address are offered nothing but `publickey`, for `papaya`, root and a made-up user
   - root can't log in even with a key in its file (and sshd logs `ROOT LOGIN REFUSED`)
-  - the same fresh key works from the root-owned file and is refused from `~/.ssh/authorized_keys`
+  - a fresh key works from a test user's root-owned file (restricted to local logins running `/bin/true`, and the file put back with `install` and `mv`, never emptied), and is refused from `papaya`'s `~/.ssh/authorized_keys`
   - an unlisted key is refused. Every refusal must be sshd's `Permission denied (publickey)`, not a timeout or a dropped connection
   - a fresh login from anton to the other machines still works
   - fail2ban's exemptions
@@ -56,5 +58,6 @@ Role: `ansible/roles/admin_access` (every machine), with `clusterlib/admins.py` 
 - Locked out (no working key): log in at anton's console as `papaya` with the password (console logins don't use sshd), add a working key to `/etc/ssh/authorized_keys/papaya`, then put it in `config/admins.yml` too.
 
 ## History
+- 2026-11-28: second review: the key files inside the rollback, anton's key from its private key, `papaya` can't be removed, a reload every run, the positive control moved off `papaya`'s own file, root's refusal matched to the test's own address, and the apply lock.
 - 2026-11-28: review by the advisor (Fable): stale key files deleted, sshd's penalty exemptions, Cockpit closed, the automatic rollback, and refusal tests that can't pass for the wrong reason.
 - 2026-11-28: first version. Step 1 put the keys in place and turned root logins off, with passwords still on. After the phone key was tested (Termius, from 108.67.148.46), step 2 turned passwords off. Live tests 11/11.

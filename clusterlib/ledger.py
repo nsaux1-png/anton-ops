@@ -9,7 +9,7 @@ so doing the same thing twice never counts twice.
   allocations   which batch paid for which charge; batch NULL = not yet paid (debt)
   job_charges   what each Slurm job record (sacct DBIndex) has been charged so far
   storage_*     hourly readings and each month's peak
-  price_history each customer's prices, and from when
+  price_history each customer's prices, and from when; a user's own list is kept under "<customer>/<user>"
 
 The money logic is in clusterlib.billing; this module only stores and reads it.
 """
@@ -488,6 +488,19 @@ class Ledger:
                       (customer, effective_from, json.dumps(prices, sort_keys=True)))
         self.db.commit()
         return True
+
+    @staticmethod
+    def user_key(customer, username):
+        """Where a user's own price list is kept in price_history (customer is VARCHAR(16): 'c4821/kx47' fits)."""
+        return f"{customer}/{username}"
+
+    def user_prices_at(self, customer, username, when):
+        """The prices a user's job pays: the user's own list in effect then, else the customer's (jobs from
+        before users had their own lists)."""
+        return self.prices_at(self.user_key(customer, username), when) or self.prices_at(customer, when)
+
+    def user_price_history(self, customer, username):
+        return self.price_history(self.user_key(customer, username)) or self.price_history(customer)
 
     def price_history(self, customer):
         with self.db.cursor() as c:

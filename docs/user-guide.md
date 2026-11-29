@@ -1,13 +1,23 @@
 # Using the cluster: a guide for customers
 
-**Draft, 2026-10-21.** Items marked ⚠️ are still to be decided before the first customer: the login address, the prices and the support contact.
+**Draft, 2026-11-28.** Items marked ⚠️ are still to be decided before the first customer: the prices. Help: **nicolas@copperandstone.ai**.
 
 ## 1. Logging in
-- You log in with **SSH and a key**, never a password. Send us your **public** key (the one ending in `.pub`). If you don't have one, run `ssh-keygen -t ed25519` on your computer.
+- You log in with **SSH and a key**, never a password. Send us your **public** key: the one line in `~/.ssh/id_ed25519.pub`. If you don't have one, run `ssh-keygen -t ed25519` on your computer (Mac, Linux, or Windows PowerShell). Never send the file without `.pub`: that's your private key.
 - We send you a **username**: two letters and two digits, like `kx47`.
-- Log in: `ssh kx47@<login address>` ⚠️ *(address to be announced)*.
-- You can't add keys yourself. To change your key, send us the new public key.
-- **Copying files in and out:** `scp`, `rsync` and `sftp` work with the same key, for example `rsync -av data/ kx47@<login address>:/cluster/projects/<company>/data/`.
+- Log in: `ssh -p 52200 kx47@47.36.77.48`. To type just `ssh cluster`, put this in `~/.ssh/config` on your computer:
+  ```
+  Host cluster
+      HostName 47.36.77.48
+      Port 52200
+      User kx47
+      IdentityFile ~/.ssh/id_ed25519
+      IdentitiesOnly yes
+  ```
+- **More than one computer, or a phone:** make a key on each one and send us each `.pub` line; any of them works. Don't copy a private key between devices. Lost one? Tell us, and we remove its key.
+- You can't add keys yourself: send us the new public key.
+- **Copying files in and out:** `scp`, `rsync` and `sftp` work with the same key, for example `rsync -av -e "ssh -p 52200" data/ kx47@47.36.77.48:/cluster/projects/<company>/data/` (or `rsync -av data/ cluster:/cluster/projects/<company>/data/` with the entry above).
+- **Too many failed logins** from one address block it for an hour. If your SSH agent holds many keys, `IdentitiesOnly yes` (above) stops it trying them all.
 - **The login node is for installing, editing and submitting jobs.** Each user gets up to 4 cores and 6 GB of memory there, and a program over that is stopped. Training, data processing and big builds go in a job.
 
 ## 2. Your files
@@ -133,7 +143,7 @@ Containers see all of `/cluster` (your home, project folder and the shared softw
 - **Jupyter on a GPU:**
   1. Start it in a job, for example `sbatch --gpus=1 --time=4:00:00 --wrap "source ~/envs/mine/bin/activate; jupyter lab --no-browser --port=8888"` (`pip install jupyterlab` in your environment first).
   2. When the job runs, `squeue --me` shows its node, for example `douglas1`.
-  3. From your computer, `ssh -J kx47@<login address> -L 8888:localhost:8888 kx47@douglas1`, then open the address Jupyter printed in the job's output.
+  3. From your computer, `ssh -J kx47@47.36.77.48:52200 -L 8888:localhost:8888 kx47@douglas1` (or `ssh -J cluster …` with the entry from section 1), then open the address Jupyter printed in the job's output.
 
   You can log in to a GPU node only while you have a job there, and your login runs inside that job.
 
@@ -150,10 +160,10 @@ Commands on the login node (each shows only your own data; add `--json` for scri
 |---|---|
 | `credits` | Your company's available credit, and each purchase with its expiry date. Managers also see the month's statement. |
 | `myusage` | Your jobs this month and what each cost (managers: everyone in your company). `--month 2026-10` for another month. |
-| `prices` | Your prices, and every earlier price with the date it took effect. |
+| `prices` | **Your** prices (they can differ from a colleague's), and every earlier price with the date it took effect. |
 | `mystorage` | Your company's storage use, limit, this month's peak and its cost. |
 
-Prices ⚠️ *(to be announced)*.
+Each job is charged at the prices of the person who ran it; the credit is your company's. Storage has one price for the whole company. Prices ⚠️ *(to be announced)*.
 
 ## 8. Privacy
 - Other customers can't see your jobs, files, processes, temporary files or usage, and you can't see theirs.
@@ -161,4 +171,4 @@ Prices ⚠️ *(to be announced)*.
 - No regulated data (health records, personal data) on this cluster.
 
 ## 9. Help
-⚠️ *(support contact to be announced)*. Please include your username, the job ID and what you expected.
+Email **nicolas@copperandstone.ai**. Please include your username, the job ID and what you expected.

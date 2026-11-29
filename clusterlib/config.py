@@ -36,7 +36,7 @@ STATUSES = ("active", "suspended", "removed")
 ROLES = ("user", "manager")
 
 CUSTOMER_FIELDS = {"name", "billing_email", "test", "storage_gb", "max_gpus", "rates", "discount_percent", "users"}
-USER_FIELDS = {"name", "email", "ssh_keys", "ssh_key_file", "status", "role", "max_gpus"}
+USER_FIELDS = {"name", "email", "ssh_keys", "ssh_key_file", "status", "role", "max_gpus", "rates", "discount_percent"}
 DEFAULT_FIELDS = {"storage_gb", "max_gpus"}
 
 
@@ -61,17 +61,43 @@ def parse(text):
     return data
 
 
+# How many length-prefixed fields each key type's data holds after its type name (RFC 4253, 5656, 8709;
+# OpenSSH's PROTOCOL.u2f), and the fixed sizes of the ed25519 ones. A key cut short in a copy-paste fails.
+KEY_FIELDS = {"ssh-ed25519": (1, {0: 32}), "ssh-rsa": (2, {}), "sk-ssh-ed25519@openssh.com": (2, {0: 32}),
+              "sk-ecdsa-sha2-nistp256@openssh.com": (3, {}),
+              **{f"ecdsa-sha2-nistp{n}": (2, {}) for n in (256, 384, 521)}}
+
+
+def _fields(raw):
+    """The length-prefixed fields of an SSH key blob, or None if they don't fill it exactly."""
+    out, i = [], 0
+    while i < len(raw):
+        if i + 4 > len(raw):
+            return None
+        (length,) = struct.unpack(">I", raw[i:i + 4])
+        if i + 4 + length > len(raw):
+            return None
+        out.append(raw[i + 4:i + 4 + length])
+        i += 4 + length
+    return out
+
+
 def is_public_key(key):
-    """Whether text is one SSH public key: the right shape, and data that decodes and names the same type."""
-    if not (isinstance(key, str) and "\n" not in key.strip() and KEY_RE.match(key.strip())):
+    """Whether text is one whole SSH public key: the right shape, data that decodes into exactly the fields
+    its type has and names the same type, and a comment that prints as plain text."""
+    if not (isinstance(key, str) and "\n" not in key.strip() and "\r" not in key and KEY_RE.match(key.strip())):
         return False
     kind, data = key.split()[:2]
-    try:
-        raw = base64.b64decode(data, validate=True)
-        (length,) = struct.unpack(">I", raw[:4])
-    except (binascii.Error, struct.error):
+    if not key_comment(key).isprintable():
         return False
-    return raw[4:4 + length] == kind.encode()
+    try:
+        fields = _fields(base64.b64decode(data, validate=True))
+    except binascii.Error:
+        return False
+    count, sizes = KEY_FIELDS.get(kind, (None, {}))
+    if not fields or fields[0] != kind.encode() or len(fields) != 1 + count:
+        return False
+    return all(len(fields[1 + n]) == size for n, size in sizes.items())
 
 
 def key_blob(key):
@@ -349,14 +375,16 @@ def _yaml_value(value):
 
 
 def _block_end(lines, start, indent):
-    """Index just past the block that starts at lines[start] (lines indented more than indent)."""
+    """Index just past the block that starts at lines[start] (lines indented more than indent). Blank lines
+    and comments at its end that aren't indented into it belong to what comes next, not to the block."""
     i = start + 1
     while i < len(lines):
         line = lines[i]
         if line.strip() and not line.lstrip().startswith("#") and len(line) - len(line.lstrip()) <= indent:
             break
         i += 1
-    while i > start + 1 and not lines[i - 1].strip():   # leave trailing blank lines outside the block
+    while i > start + 1 and (not lines[i - 1].strip() or (lines[i - 1].lstrip().startswith("#")
+                                                         and len(lines[i - 1]) - len(lines[i - 1].lstrip()) <= indent)):
         i -= 1
     return i
 

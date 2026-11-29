@@ -15,6 +15,9 @@
 # - status: active (default), suspended (can't log in or run jobs; files kept) or removed.
 # - role: user (default) or manager (sees the whole customer's usage and charges).
 # - ssh_keys: the user's SSH public keys, one per device (laptop, phone). No key is shared between people.
+# - rates / discount_percent: on a customer, its own prices; on a user, that person's own (compute only:
+#   storage is the company's price). The most specific setting wins: the user's own price, then the user's
+#   discount off the default, then the company's own price, then the company's discount (SOP-161).
 
 defaults:
   storage_gb: 150
@@ -36,6 +39,8 @@ customers:
         name: Test user 2
         email: test-zz02@localhost
         ssh_key_file: /etc/cluster/test-keys/zz02.pub
+        rates:                       # a price of its own, dearer than the default (tests/live/test_prices.py)
+          gpu_hour.rtx5070ti: 0.70
         max_gpus: 1
       zz04:
         name: Test user 4 (always suspended)

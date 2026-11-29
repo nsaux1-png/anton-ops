@@ -10,7 +10,15 @@ Customers buy credits up front, and usage draws them down (`slurm-design.md` sec
 - **Credit batches:** each top-up, grant or refund is a batch that expires 12 months later.
   - Spending uses the batch that expires soonest first.
   - Charges no batch can cover are debt, and the next top-up pays them first.
-- **Prices:** `config/rates.yml` holds the default list, with dates. Customers can have their own prices (`rates:`) or a discount (`discount_percent:`) in `customers.yml`.
+- **Prices:** `config/rates.yml` holds the default list, with dates. A customer, and each of its users, can have their own prices (`rates:`) or a discount (`discount_percent:`) in `customers.yml`. Only an admin sets them. For each price on its own, **the most specific setting wins:**
+  1. the user's own price
+  2. the user's discount, off the default price
+  3. the company's own price
+  4. the company's discount, off the default price (none: the default)
+
+  A user's own prices are for compute only: **storage is always the company's price**, since its users' files share one limit. `./cluster user show kx47` prints each of a user's prices and where it comes from.
+- **Each job is charged at the prices of the user who ran it**, in effect when it started, out of the company's credit. The ledger keeps every user's own price history (under `<customer>/<user>` in `price_history`), recorded by every sync (each apply, and hourly), so a user's prices never lag behind their company's. Jobs from before a user had their own history are charged at the company's.
+- **The company's Slurm credit limit** is worked out at the dearest unit price anyone in it pays, so no one can run past the balance.
   - Each customer's prices are recorded with the time they took effect (`price_history`), which is also what customers see.
   - A job is charged at the prices in effect when it started; storage at the prices of the month's first reading.
   - ⚠️ The prices in `rates.yml` are **placeholders** until the user sets them (D29).
