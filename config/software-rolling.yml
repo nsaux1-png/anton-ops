@@ -2,4 +2,14 @@
 # rolling environment in versions.yml (rolling: true): the same spec as the version it came from, with that
 # month's packages. status: candidate (built, being tested), default (passed: module load <name> gives it),
 # kept (an earlier default, still there for jobs and environments made with it), failed (removed).
-rolling: []
+rolling:
+- name: ml
+  version: '2026.12'
+  from: '2026.11'
+  status: candidate
+  tested: null
+- name: chem
+  version: '2026.12'
+  from: 2026.11.1
+  status: candidate
+  tested: null
