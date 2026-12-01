@@ -6,10 +6,10 @@ rolling:
 - name: ml
   version: '2026.12'
   from: '2026.11'
-  status: candidate
-  tested: null
+  status: default
+  tested: '2026-12-01'
 - name: chem
   version: '2026.12'
   from: 2026.11.1
-  status: candidate
-  tested: null
+  status: default
+  tested: '2026-12-01'
