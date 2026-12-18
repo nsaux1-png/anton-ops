@@ -90,6 +90,11 @@ customers:
     storage_gb: 500
     company_max_gpus: 10
     users:
+      kh60:
+        name: "Vladimir Ladygin"
+        email: "vladimir@azulenelabs.com"
+        ssh_keys:
+          - "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAINh2Q0NFlzjR6ASqol8/ptPOo+oIQ6e1m6FSop/icNkc vladimir@Azulene-MBP-004s-MacBook-Pro.local"
       nj95:
         name: "Nicolas Sawaya"
         email: "nicolas@azulenelabs.com"
