@@ -8,7 +8,7 @@ In order. Done items move to the "Done" sections below, or are recorded in the o
 
 ### Top: before the first real customer (added 2026-12-17)
 1. [ ] **Claude: per-user storage limits** (asked 2026-12-17). An optional `storage_gb` on a user in `customers.yml`; unset means only the organization's limit applies. Refused if it's larger than the organization's. Set as an XFS user quota on `/raiddrive` (it counts every file the user owns there, home and project folder). Shown in `./cluster user show` and `mystorage`. Billing doesn't change (the organization pays for its total). Tests: code tests, and live tests that fill a test user past their limit ("Disk quota exceeded") while a colleague still writes. SOP-130 and the ops log.
-2. [ ] **Claude: "your files are not backed up" in the login message**, shown at every sign-in (the owner, 2026-12-17), with a test.
+2. [ ] **Claude: a friendlier first login** (the owner, 2026-12-17: "there's no guidance at all"). The login message rewritten in plain words, with "your files are not backed up" at every sign-in; a one-page `start` (the first 10 minutes: where you are, files, a first GPU job, checking it, what it costs); and a `dashboard` command (credit left, this month's spend, storage used of the limit, your jobs, GPUs free now). Tests for each.
 3. [ ] **Claude: recording payments.** Customers pay the owner directly, outside the system (2026-12-17); the owner runs `./cluster credits topup`. Add a `--note` (how they paid), `./cluster credits history <customer>` to check entries against payments, a low-balance warning at login (mail is paused), and the SOP.
 
 **Decided 2026-12-17 (the owner):** `gpu-low` costs 0.8× (was 0.5×). One person, one organization; no allocations for now. Storage limits stay per organization, with optional per-user limits (item 1). No off-site backups (customers warned at every login, item 2). Mail is paused. The GeForce driver licence question is dropped. There's no UPS. douglas1's BMC: another time.
@@ -98,6 +98,7 @@ In order. Done items move to the "Done" sections below, or are recorded in the o
 
 ## Done
 - **2026-11-28:** the one-hour full-load test of all 10 GPUs (D47, build plan 2.3) is dropped: not needed (the owner).
+- **2026-12-17:** Vladimir Ladygin added to Azulene Labs as `kh60` (a regular user, one key: his MacBook Pro).
 - **2026-11-27:** your own account, as a normal customer: **Azulene Labs (`c6780`)**, you as `nj95`, its manager. 500 GB, up to 10 GPUs, a 10,000-credit grant ([ops log](ops-log/2026-11-27-azulene-labs.md)). Q8: anton stays the login node. The port forward `47.36.77.48:52200` → anton's SSH was found already in use, with outside scanners trying passwords (fail2ban had banned 12), which made the lockdown (A) urgent.
 - **2026-10-17 to 10-22, the original plan (its sections 4 to 9):** time sync, firewall zones, NFS, customer accounts with fixed IDs, munge, the NVIDIA driver, Slurm (controller, database, node, GPUs, cgroups), billing and credits, test customers and `./cluster test` (weekly on a timer; code tests run on the cluster, not GitHub), customer software (venv, conda, PyTorch, Apptainer) with live tests, onboarding. Details in `build-plan.md`, `status.md` and the ops logs. Checked against the repo 2026-11-28.
 
