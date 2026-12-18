@@ -89,6 +89,10 @@ customers:
     billing_email: "nicolas@azulenelabs.com"
     storage_gb: 500
     company_max_gpus: 10
+    rates:                         # the owner's own organization: its own prices (2026-12-17)
+      gpu_hour.rtx5070ti: 0.05
+      cpu_core_hour: 0.01
+      storage_gb_month: 0.01
     users:
       kh60:
         name: "Vladimir Ladygin"
