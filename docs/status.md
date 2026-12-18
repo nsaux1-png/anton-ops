@@ -5,7 +5,7 @@
 ## What a customer gets
 - **Logins** with their own SSH keys (one per device), never passwords, at `ssh -p 52200 <user>@47.36.77.48`. Files go in with scp, rsync or sftp. The login node is for installing and submitting: 4 cores and 6 GB per user. Admins log in the same way (SOP-108); root never does.
 - **Storage:** a private home folder and a company project folder, with one limit per company (150 GB default), billed on the month's peak.
-- **GPU jobs** through Slurm, in four **tiers**: `gpu-low` (0.5×, can be stopped and requeued), `gpu` (1×, the default), `gpu-debug` (1×, 1 GPU, 2 hours), `gpu-high` (1.5×, first in the queue). Each GPU comes with 5 cores and 24 GB; one job's GPUs, memory and processes are private.
+- **GPU jobs** through Slurm, in four **tiers**: `gpu-low` (0.8×, can be stopped and requeued), `gpu` (1×, the default), `gpu-debug` (1×, 1 GPU, 2 hours), `gpu-high` (1.5×, first in the queue). Each GPU comes with 5 cores and 24 GB; one job's GPUs, memory and processes are private.
 - **Limits in layers:** GPUs at once, jobs queued and running, a job's longest time: the user's own, else the company's, else the default (4 GPUs, 500 jobs, 7 days). `./cluster user show <user>` says where each comes from.
 - **Scratch:** each job's private `/tmp` on douglas1's 4 TB NVMe, 350 GiB per GPU it holds, deleted when the job ends.
 - **Shared software, free, outside their quota** (47 GB): `ml` (PyTorch + Hugging Face), `jax`, `chem` (PySCF/gpu4pyscf, xtb, Psi4, OpenMM, RDKit...), `llama.cpp`, `cuda/13.0`, `pytorch`, `miniforge`, an Apptainer image. Each is tested on the GPUs; `ml` and `chem` are rebuilt monthly and become the default only if every test passes (SOP-144). GROMACS is held back until it works on these GPUs.

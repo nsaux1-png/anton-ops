@@ -17,7 +17,7 @@ partitions:                # the GPU model of each GPU partition (one model per 
 # Slurm billing weights (a GPU is units_per_gpu x the multiplier units), so it applies to every price, discount
 # and price change, and Slurm's credit limit counts it. units_per_gpu x each multiplier must be a whole number.
 tiers:
-  gpu-low: 0.5             # can be stopped (preempted) by the other tiers, then started again
+  gpu-low: 0.8             # can be stopped (preempted) by the other tiers, then started again
   gpu: 1                   # the default
   gpu-debug: 1             # short tests: 2 hours, 1 GPU
   gpu-high: 1.5            # first in the queue; at most one job per GPU queued in all

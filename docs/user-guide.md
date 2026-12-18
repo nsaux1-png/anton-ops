@@ -73,7 +73,7 @@ A waiting job's size can't be changed: cancel it and submit again. Your time lim
 
 | Partition | Price | What for | Limits |
 |---|---|---|---|
-| `gpu-low` | **0.5×** | Jobs that can be stopped and started again | **Can be stopped** for a job in any other tier (below) |
+| `gpu-low` | **0.8×** | Jobs that can be stopped and started again | **Can be stopped** for a job in any other tier (below) |
 | `gpu` | **1×** (the default) | Normal jobs | Up to 7 days |
 | `gpu-debug` | 1× | Quick tests: goes ahead of normal jobs in the queue | 1 GPU, 2 hours, 1 job at a time |
 | `gpu-high` | **1.5×** | Urgent work: goes first in the queue | 3 jobs at a time per person, 10 in the whole queue |

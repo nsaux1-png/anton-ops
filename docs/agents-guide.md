@@ -27,7 +27,7 @@ srun --gpus=1 --time=30 --pty bash   # interactive, for debugging only: it's bil
 
   | Partition | Price | Use for |
   |---|---|---|
-  | `gpu-low` | 0.5× | Work that can be stopped and restarted. It **can be stopped** for other jobs: it gets `SIGTERM`, 10 minutes, then is requeued. Save checkpoints and resume from the newest. |
+  | `gpu-low` | 0.8× | Work that can be stopped and restarted. It **can be stopped** for other jobs: it gets `SIGTERM`, 10 minutes, then is requeued. Save checkpoints and resume from the newest. |
   | `gpu` | 1× | The default |
   | `gpu-debug` | 1× | Quick tests: 1 GPU, 2 hours, 1 job at a time; goes ahead in the queue |
   | `gpu-high` | 1.5× | Urgent only: first in the queue; 3 jobs per person |

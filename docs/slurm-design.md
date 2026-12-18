@@ -182,7 +182,7 @@ Today there's one partition, `gpu`, and every job is equal apart from fair share
 
 | Tier | Partition | Price multiplier | Limits | Can be stopped by |
 |---|---|---|---|---|
-| Low (preemptible) | `gpu-low` | **0.5×** | none beyond the normal ones | any other tier |
+| Low (preemptible) | `gpu-low` | **0.8×** (0.5× until 2026-12-17) | none beyond the normal ones | any other tier |
 | Normal (default) | `gpu` | **1×** | as today: up to 7 days | nothing |
 | Debug | `gpu-debug` | **1×** | at most 2 hours, 1 GPU per job, 1 job per user, 2 GPUs in all | nothing |
 | High | `gpu-high` | **1.5×** | **at most 10 high jobs queued or running in all, the number of GPUs** (the user, 2026-11-27); maybe also a per-customer cap | nothing |

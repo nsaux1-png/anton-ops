@@ -74,7 +74,7 @@ NodeName={{ node }} NodeAddr={{ h.cluster_ip }} CPUs={{ h.slurm_cpus }} Boards=1
 
 # Partitions: the job tiers (slurm-design.md section 7), all on the same GPUs. Billing weights come from the
 # per-GPU share, so a full share of any one of CPUs, memory or a GPU is the same number of units (MAX_TRES bills
-# the largest), times the tier's price multiplier from config/rates.yml (tiers:): a GPU is 5 units in gpu-low,
+# the largest), times the tier's price multiplier from config/rates.yml (tiers:): a GPU is 8 units in gpu-low,
 # 10 in gpu, 15 in gpu-high, so Slurm's credit limit and the bill both count the tier. Weights are rounded
 # down, so a share's memory never bills above its GPU: Slurm truncates the total to a whole number.
 # gpu-low (a lower PriorityTier) is preempted by the others: SIGTERM, GraceTime, SIGKILL, then requeued.
