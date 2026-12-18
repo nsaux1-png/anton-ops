@@ -6,6 +6,13 @@ Tick items off here and commit, so the history shows when each was done.
 ## The whole list (rewritten 2026-11-28)
 In order. Done items move to the "Done" sections below, or are recorded in the ops log and git history.
 
+### Top: before the first real customer (added 2026-12-17)
+1. [ ] **Claude: per-user storage limits** (asked 2026-12-17). An optional `storage_gb` on a user in `customers.yml`; unset means only the organization's limit applies. Refused if it's larger than the organization's. Set as an XFS user quota on `/raiddrive` (it counts every file the user owns there, home and project folder). Shown in `./cluster user show` and `mystorage`. Billing doesn't change (the organization pays for its total). Tests: code tests, and live tests that fill a test user past their limit ("Disk quota exceeded") while a colleague still writes. SOP-130 and the ops log.
+2. [ ] **Claude: "your files are not backed up" in the login message**, shown at every sign-in (the owner, 2026-12-17), with a test.
+3. [ ] **Claude: recording payments.** Customers pay the owner directly, outside the system (2026-12-17); the owner runs `./cluster credits topup`. Add a `--note` (how they paid), `./cluster credits history <customer>` to check entries against payments, a low-balance warning at login (mail is paused), and the SOP.
+
+**Decided 2026-12-17 (the owner):** `gpu-low` costs 0.8× (was 0.5×). One person, one organization; no allocations for now. Storage limits stay per organization, with optional per-user limits (item 1). No off-site backups (customers warned at every login, item 2). Mail is paused. The GeForce driver licence question is dropped. There's no UPS. douglas1's BMC: another time.
+
 ### A. In progress: admin logins (SOP-108, build plan 1.6)
 - [x] **Claude, 2026-11-28:** step 1. The keys in `config/admins.yml` (your Mac and your phone), in root-owned files on every machine; root logins off; keys in `~/.ssh/authorized_keys` ignored. Applied and tested.
 - [x] **you, 2026-11-28:** phone key tested (Termius, logged as "nicolas admin personal phone").
