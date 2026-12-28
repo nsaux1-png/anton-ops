@@ -197,6 +197,20 @@ def new_key(folder, name):
         return path, f.read().strip()
 
 
+def changes_in(output):
+    """The tasks a preview would change, with their diffs, from ./cluster apply --dry-run's output."""
+    keep, task = [], ""
+    for line in output.splitlines():
+        if line.startswith("TASK ["):
+            task = line
+        elif line.startswith(("changed:", "--- ", "+++ ", "+", "-")) and not line.startswith("---check"):
+            if task:
+                keep.append(task)
+                task = ""
+            keep.append(line)
+    return "\n".join(keep)[-4000:]
+
+
 def setUpModule():
     if subprocess.run(["git", "-C", REPO, "status", "--porcelain"], capture_output=True, text=True).stdout:
         raise unittest.SkipTest("the repo has uncommitted changes, and ./cluster sync runs only from a commit")
@@ -354,6 +368,13 @@ class QuickSync(unittest.TestCase):
     # --- the quick sync and a full apply agree ------------------------------------------------------
 
     def test_a_full_preview_finds_nothing_left_to_change(self):
+        # First the commit as it is: anything a full apply would change now (code not installed yet, say) isn't
+        # the quick sync's doing, and would hide what this test looks for.
+        r, _ = cluster("apply", "--tags", "accounts", "--dry-run")
+        self.assertEqual(r.returncode, 0, r.stdout[-3000:])
+        if "Nothing to change." not in r.stdout:
+            self.fail("before the test, the machines already differ from the commit (not the quick sync's doing): "
+                      "./cluster apply --tags accounts first. The preview:\n" + changes_in(r.stdout))
         _, phone_pub = new_key(self.tmp.name, "phone")
         text = edited(("user", USER, "max_gpus", 3), ("user", USER, "max_running_jobs", 4),
                       ("user", USER, "email", "test-zz03-renamed@localhost"), ("user", USER, "role", "manager"),
@@ -364,12 +385,9 @@ class QuickSync(unittest.TestCase):
         _, path = self.sync_with(text)
         r, _ = cluster("apply", "--tags", "accounts", "--dry-run", "--test-customers-file", path)
         self.assertEqual(r.returncode, 0, r.stdout[-3000:])
-        self.assertIn("Nothing to change.", r.stdout, "with the test settings, apply would still change:\n"
-                      + "\n".join(line for line in r.stdout.splitlines() if line.startswith(("changed:", "TASK")))[-3000:])
-        self.put_back()
-        r, _ = cluster("apply", "--tags", "accounts", "--dry-run")
-        self.assertEqual(r.returncode, 0, r.stdout[-3000:])
-        self.assertIn("Nothing to change.", r.stdout, "after putting it back, apply would still change something")
+        self.assertIn("Nothing to change.", r.stdout, "after the quick sync, a full apply would still change:\n"
+                      + changes_in(r.stdout))
+        # Putting it back is the same quick sync from the commit; put_back() checks that everything is as before.
 
     # --- the real commands, end to end ---------------------------------------------------------------
 
