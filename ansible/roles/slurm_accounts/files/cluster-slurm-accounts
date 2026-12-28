@@ -129,7 +129,9 @@ def plan(want, current):
         code = c["code"]
         wanted = {"gpus": limit(c.get("company_max_gpus")), "queued": limit(c.get("company_max_queued_jobs")),
                   "running": limit(c.get("company_max_running_jobs"))}
-        if code not in current["accounts"]:
+        # On this cluster: Slurm can know an account (sacctmgr show account) with no association here, and then
+        # "add user" fails (2026-12-28, test_quick_add, after "delete account ... cluster=main").
+        if code not in current["account_limits"]:
             steps.append((f"add account {code}", ["add", "account", code, f"Cluster={cluster}",
                                                    f"Description={'admins' if code == ADMIN_ACCOUNT else 'customer'}",
                                                    f"Organization={code}"]))

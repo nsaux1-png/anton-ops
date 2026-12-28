@@ -122,6 +122,14 @@ class Plan(unittest.TestCase):
         self.assertEqual(description, "account c0001: company totals: gpus 2 -> no limit")
         self.assertIn("GrpTRES=gres/gpu=-1", args)
 
+    def test_an_account_slurm_knows_but_not_on_this_cluster_is_added_before_its_users(self):
+        outputs = dict(SETTLED, assoc="\n".join(line for line in SETTLED["assoc"].splitlines()
+                                                if not line.startswith("c4821|")) + "\n")
+        self.assertIn("c4821", SETTLED["account"], "the account itself is still known to Slurm")
+        descriptions = [d for d, _ in self.steps(outputs)]
+        self.assertIn("add account c4821", descriptions)
+        self.assertLess(descriptions.index("add account c4821"), descriptions.index("add user kx47 to c4821"))
+
     def test_users_who_left_are_never_deleted(self):
         outputs = dict(SETTLED, assoc=SETTLED["assoc"] + "c0001|gone|gres/gpu=4|gres/gpu=4|0|0|||\n")
         self.assertEqual(self.steps(outputs), [])
