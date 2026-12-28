@@ -23,9 +23,9 @@
     comment: ""
     home: "/cluster/home/{{ item.name }}"
     create_home: false            # home folders are made on the storage (role customer_storage)
-    shell: "{{ '/bin/bash' if item.status == 'active' else '/sbin/nologin' }}"
     password: "!!"
-    expires: "{{ -1 if item.status == 'active' else 86400 }}"   # expired on 2 Jan 1970: no login at all (day 0 is ambiguous)
+    # Login shell and expiry (active or not) are set by cluster-customer-logins (role customer_access, right
+    # after this one), which the quick sync runs too: one place decides who can log in.
   loop: "{{ accounts.users }}"
   loop_control:
     label: "{{ item.name }} ({{ item.customer }}, {{ item.status }})"

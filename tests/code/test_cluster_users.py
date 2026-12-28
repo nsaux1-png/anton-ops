@@ -72,14 +72,20 @@ class UserCommands(unittest.TestCase):
         r = self.cluster("user", "welcome", "nobody")
         self.assertEqual(r.returncode, 2)
 
-    def test_config_changes_apply_only_the_roles_that_read_customers_yml(self):
-        r = self.cluster("user", "suspend", "kx47", "--yes")
+    def test_new_accounts_apply_only_the_roles_that_read_customers_yml(self):
+        r = self.cluster("user", "add", "c4821", "--name", "Bob", "--email", "bob@acme.example", "--key", NEW_KEY,
+                         "--yes")
         self.assertEqual(r.returncode, 0, r.stdout)
         calls = self.box.calls_made()
-        self.assertEqual(len(calls), 3, calls)
-        self.assertTrue(all("--tags accounts" in c for c in calls), calls)
+        self.assertEqual(len(calls), 3, calls)          # preview, apply, check
+        self.assertTrue(all("site.yml --tags accounts" in c for c in calls), calls)
+        # Changes to existing accounts take the quick sync (tests/code/test_quick_sync_command.py); --full: all of it
+        os.remove(self.box.state)                       # the fake machines have something to change again
         r = self.cluster("user", "resume", "kx47", "--yes", "--full")
-        self.assertTrue(all("--tags" not in c for c in self.box.calls_made()[3:]))
+        self.assertEqual(r.returncode, 0, r.stdout)
+        later = self.box.calls_made()[3:]
+        self.assertEqual(len(later), 3, later)
+        self.assertTrue(all("site.yml" in c and "--tags" not in c for c in later), later)
 
     def test_every_role_that_reads_customers_yml_is_tagged(self):
         import glob
@@ -157,7 +163,7 @@ class UserCommands(unittest.TestCase):
         self.assertEqual(r.returncode, 0, r.stdout)
         self.assertEqual(self.customers()["c4821"]["users"]["kx47"]["ssh_keys"], [KEY, PHONE_KEY])
         self.assertTrue(any(c.startswith("User kx47: add SSH key SHA256:") for c in self.commits()), self.commits())
-        self.assertIn("Done and settled.", r.stdout)
+        self.assertIn("the machines match commit", r.stdout)
         r = self.cluster("user", "key", "list", "kx47")
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertEqual(len(r.stdout.splitlines()), 2)

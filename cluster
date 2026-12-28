@@ -195,6 +195,8 @@ def cmd_test(args, log):
 
 def cmd_apply(args, log):
     """Code tests, preview, confirm, apply, then check that nothing is left to change."""
+    if getattr(args, "test_customers_file", None) and not args.dry_run:
+        raise Refused("--test-customers-file is for previews only: add --dry-run")
     return run_playbook(args, log, "site.yml")
 
 
@@ -251,6 +253,53 @@ def release_playbook_lock(log):
         log.lock = None
 
 
+def test_only_differences(committed, wanted):
+    """How wanted (a parsed customers.yml) differs from the committed one other than in test customers' settings
+    and their users' settings: a list of sentences, empty if it differs only there."""
+    found = []
+    if committed.get("defaults") != wanted.get("defaults"):
+        found.append("defaults: changed")
+    before, after = committed.get("customers") or {}, wanted.get("customers") or {}
+    if set(before) != set(after):
+        found.append(f"customers added or removed: {', '.join(sorted(set(before) ^ set(after)))}")
+    for code in sorted(set(before) & set(after)):
+        b, a = before[code], after[code]
+        if not (b.get("test") is True and a.get("test") is True):
+            if a != b:
+                found.append(f"customer {code}: changed, and it isn't a test customer")
+        elif set(b.get("users") or {}) != set(a.get("users") or {}):
+            found.append(f"customer {code}: users added or removed")
+    return found
+
+
+def use_test_customers(args, log, root):
+    """--test-customers-file (for the live tests: tests/live/test_quick_sync.py): put that customers.yml in the
+    frozen copy in place of the committed one, so a test can change a test user's settings on the machines
+    without a commit. It may change only test customers (test: true) and their existing users."""
+    path = getattr(args, "test_customers_file", None)
+    if not path:
+        return
+    target = os.path.join(root, "config", "customers.yml")
+    with open(target) as f:
+        committed_text = f.read()
+    try:
+        with open(path) as f:
+            text = f.read()
+        wanted = cfg.check(cfg.parse(text))
+    except (OSError, cfg.ConfigError) as e:
+        raise Refused(f"--test-customers-file: {e}") from None
+    found = test_only_differences(cfg.parse(committed_text), wanted)
+    if found:
+        raise Refused("--test-customers-file may change only test customers' and their users' settings:\n  - "
+                      + "\n  - ".join(found))
+    import difflib
+    log.say(f"-- Test run: customers.yml from {path}, not the commit (test customers only):")
+    log.say("".join(difflib.unified_diff(committed_text.splitlines(True), text.splitlines(True),
+                                         "customers.yml (commit)", "customers.yml (test)")).rstrip() or "(no change)")
+    with open(target, "w") as f:
+        f.write(text)
+
+
 def run_playbook(args, log, playbook_file):
     lock_playbook_runs(log)
     if log.uncommitted and not args.allow_dirty:
@@ -261,6 +310,7 @@ def run_playbook(args, log, playbook_file):
     import shutil
     root = snapshot(log, bool(log.uncommitted) and args.allow_dirty)
     try:
+        use_test_customers(args, log, root)
         # The checks and code tests run on the copy, so what's checked is exactly what's applied (the advisor's
         # review 4: a file edited after the command started was checked, but the commit was applied).
         check_copy(root)
@@ -320,6 +370,70 @@ def _run_playbook_from(args, log, playbook_file, root):
         return EXIT_FAILED
     log.say("Done and settled.")
     return EXIT_OK
+
+
+# --- the quick sync ---------------------------------------------------------------------------------
+
+def new_accounts(config, uids):
+    """Customers and users in customers.yml the machines can't have yet (no IDs in uids.yml)."""
+    found = [f"customer {code}" for code in config["customers"] if code not in uids["groups"]]
+    for c in config["customers"].values():
+        found += [f"user {name}" for name in (c.get("users") or {}) if name not in uids["users"]]
+    return found
+
+
+def run_sync(args, log, ask=False):
+    """The quick sync (ansible/sync.yml, SOP-210): only the steps a change to existing customers and users needs,
+    each one command for everyone, once: no preview, no second check run, no code tests (those run in the test
+    suite, tests/live/test_quick_sync.py). Each step's tool checks its own work, and the run fails if anything
+    is left. From a frozen copy of the commit, under the apply lock, like ./cluster apply."""
+    lock_playbook_runs(log)
+    if log.uncommitted:
+        raise Refused("The repo has uncommitted changes. Commit them first, so the machines match a commit.")
+    import shutil
+    started = time.time()
+    root = snapshot(log, False)
+    try:
+        use_test_customers(args, log, root)
+        check_copy(root)
+        new = new_accounts(cfg.load(os.path.join(root, "config", "customers.yml")),
+                           cfg.load_uids(os.path.join(root, "config", "uids.yml")))
+        if new:
+            raise Refused(f"New on the machines: {', '.join(new)}. The quick sync only changes existing accounts; "
+                          f"./cluster apply --tags accounts makes new ones (user add and customer add do it).")
+        if ask:
+            confirm(log, f"Quick sync: bring the machines in line with commit {log.commit}?", args.yes)
+        ansible_dir = os.path.join(root, "ansible")
+        playbook = ["ansible-playbook", "-i", os.path.join(root, "config", "nodes.yml"), "sync.yml"]
+        env = ansible_env(ansible_dir)
+        if getattr(args, "dry_run", False):
+            log.say("-- Quick sync, preview (Ansible check mode; nothing is changed):")
+            code, out = log.run(playbook + ["--check", "--diff"], env=env, cwd=ansible_dir)
+            if code != 0:
+                log.say("Preview failed; nothing was changed.")
+                return EXIT_FAILED
+            changes = count_changes(out)
+            log.say(f"Dry run: the {changes} change(s) above were not made." if changes else "Nothing to change.")
+            return EXIT_OK
+        log.say("-- Quick sync (ansible/sync.yml): logins, Slurm limits, job-email addresses, storage limits, "
+                "billing, /scratch limits")
+        code, out = log.run(playbook + ["--diff"], env=env, cwd=ansible_dir)
+        seconds = round(time.time() - started)
+        if code != 0:
+            log.say(f"The quick sync FAILED after {seconds} s; see above. The repo already says what's wanted: fix "
+                    f"the problem, then run ./cluster sync again (or ./cluster apply --tags accounts, the full way).")
+            return EXIT_FAILED
+        changes = count_changes(out)
+        log.say(f"Done in {seconds} s: the machines match commit {log.commit} "
+                f"({changes} change{'' if changes == 1 else 's'}).")
+        return EXIT_OK
+    finally:
+        shutil.rmtree(root, ignore_errors=True)
+
+
+def cmd_sync(args, log):
+    """Bring the machines in line with the committed customers.yml, uids.yml and rates.yml, the quick way."""
+    return run_sync(args, log, ask=not args.dry_run)
 
 
 def cmd_credits(args, log):
@@ -773,8 +887,10 @@ def prepare_config(log):
     return config
 
 
-def change_config(args, log, message, edit):
-    """Change customers.yml with edit(text) -> text: show the change, check it, commit it, apply it."""
+def change_config(args, log, message, edit, quick=False):
+    """Change customers.yml with edit(text) -> text: show the change, check it, commit it, apply it: with the
+    quick sync (quick: a change to existing customers and users), or the parts of ./cluster apply that read
+    customers.yml (new customers and users), or everything (--full)."""
     lock_playbook_runs(log)    # before the commit: a change committed under a running apply could break it
     if log.uncommitted:
         raise Refused("The repo has uncommitted changes. Commit them first.")
@@ -789,6 +905,10 @@ def change_config(args, log, message, edit):
     log.say("-- Change to config/customers.yml:")
     log.say("".join(difflib.unified_diff(before.splitlines(True), after.splitlines(True),
                                          "customers.yml", "customers.yml")).rstrip())
+    if quick and not args.full:
+        new = new_accounts(cfg.parse(after), cfg.load_uids())
+        if new:   # an account apply never finished making: the quick sync can't change it, so commit nothing
+            raise Refused(f"Not on the machines yet: {', '.join(new)}. Run ./cluster apply --tags accounts first.")
     if args.dry_run:
         log.say("Dry run: customers.yml wasn't changed.")
         return EXIT_OK
@@ -797,6 +917,8 @@ def change_config(args, log, message, edit):
         f.write(after)
     commit(log, message, [cfg.CUSTOMERS_FILE])
     log.uncommitted = ""
+    if quick and not args.full:
+        return run_sync(args, log)
     if not args.full:
         # Only the roles that read customers.yml (tag "accounts" in site.yml): minutes, not a quarter of an hour.
         args.tags = "accounts"
@@ -905,7 +1027,7 @@ def cmd_user_show(args, log):
     for key, value in info["company_totals"].items():
         print(f"  {key:<22} {str(value if value is not None else 'none'):>10}   {code}'s total for all its users")
     print(f"Prices on {info['prices_on']}, from the repo's config/rates.yml and customers.yml (credits; storage is "
-          f"the company's). Billing uses them from the next apply or hourly sync.")
+          f"the company's). Billing uses them once they're applied (./cluster sync, or apply).")
     for k, p in info["prices"].items():
         print(f"  {k:<22} {p['price']:>10}   {p['from']}")
     return EXIT_OK
@@ -956,7 +1078,7 @@ def typed(table, field, value):
 def cmd_user_set(args, log):
     value = typed(USER_SETTABLE, args.field, args.value)
     return change_config(args, log, f"Set {args.user} {args.field}",
-                         lambda text: cfg.set_user_field_text(text, args.user, args.field, value))
+                         lambda text: cfg.set_user_field_text(text, args.user, args.field, value), quick=True)
 
 
 def cmd_user_key(args, log):
@@ -977,17 +1099,17 @@ def cmd_user_key(args, log):
                 text = cfg.add_user_key_text(text, args.user, key)
             return text
         what = ", ".join(cfg.fingerprint(k) for k in keys)
-        return change_config(args, log, f"User {args.user}: add SSH key {what}", edit)
+        return change_config(args, log, f"User {args.user}: add SSH key {what}", edit, quick=True)
     key = cfg.match_user_key(user.get("ssh_keys") or [], args.which)
     return change_config(args, log, f"User {args.user}: remove SSH key {cfg.fingerprint(key)}",
-                         lambda text: cfg.remove_user_key_text(text, args.user, args.which))
+                         lambda text: cfg.remove_user_key_text(text, args.user, args.which), quick=True)
 
 
 def cmd_user_status(status):
     def run(args, log):
         cfg.find_user(cfg.load(), args.user)
         return change_config(args, log, f"User {args.user}: {status}",
-                             lambda text: cfg.set_user_field_text(text, args.user, "status", status))
+                             lambda text: cfg.set_user_field_text(text, args.user, "status", status), quick=True)
     return run
 
 
@@ -1011,7 +1133,7 @@ def cmd_customer_add(args, log):
 def cmd_customer_set(args, log):
     value = typed(CUSTOMER_SETTABLE, args.field, args.value)
     return change_config(args, log, f"Set {args.customer} {args.field}",
-                         lambda text: cfg.set_customer_field_text(text, args.customer, args.field, value))
+                         lambda text: cfg.set_customer_field_text(text, args.customer, args.field, value), quick=True)
 
 
 def print_rows(rows, columns, as_json):
@@ -1080,7 +1202,27 @@ def build_parser():
         p.add_argument("--tags", help="only these parts (Ansible --tags)")
         p.add_argument("--allow-dirty", action="store_true",
                        help="run with uncommitted changes (discovery runs only; the diff is logged)")
+        p.add_argument("--test-customers-file", metavar="FILE",
+                       help="with --dry-run: preview against this customers.yml, which may differ from the commit "
+                            "only in test customers (the live tests)")
         p.set_defaults(func=func)
+
+    p = sub.add_parser("sync", help="the quick sync: logins, limits, prices and storage limits from the committed "
+                                    "customers.yml and rates.yml, in seconds (SOP-210)",
+                       description="Brings the machines in line with the committed customers.yml, uids.yml and "
+                                   "rates.yml, doing only what a change to existing customers and users needs\n"
+                                   "(ansible/sync.yml): key files, login shells and expiry, Slurm limits, job-email "
+                                   "addresses, storage limits,\nbilling's config, prices and credit limits, /scratch "
+                                   "limits. New customers and users need ./cluster apply --tags accounts.\n"
+                                   "user set, user key, user suspend|resume|remove and customer set run it "
+                                   "themselves after committing.",
+                       formatter_class=argparse.RawDescriptionHelpFormatter)
+    p.add_argument("--dry-run", action="store_true", help="only show what would change")
+    p.add_argument("--yes", action="store_true", help="don't ask (for cron and agents)")
+    p.add_argument("--test-customers-file", metavar="FILE",
+                   help="sync this customers.yml instead of the committed one; it may differ only in test customers "
+                        "(the live tests)")
+    p.set_defaults(func=cmd_sync)
 
     p = sub.add_parser("test", help="run the tests: code tests and live tests on the cluster")
     p.add_argument("--code", action="store_true", help="only the code tests")
@@ -1137,11 +1279,12 @@ def build_parser():
     p = sub.add_parser("runs", help="list recent runs from the run log")
     p.add_argument("-n", type=int, default=20, help="how many (default 20)")
 
-    def change_options(p):
+    def change_options(p, quick=False):
         p.add_argument("--dry-run", action="store_true", help="only show the change")
         p.add_argument("--yes", action="store_true", help="don't ask (for cron and agents)")
         p.add_argument("--full", action="store_true",
-                       help="apply everything afterwards, not only the parts that read customers.yml")
+                       help="apply everything afterwards (./cluster apply), not only the quick sync" if quick else
+                       "apply everything afterwards, not only the parts that read customers.yml")
         p.set_defaults(limit=None, tags=None, allow_dirty=False)
 
     p = sub.add_parser("user", help="customers' users: ask-for-key, add, welcome, set, key, suspend, resume, remove, list")
@@ -1160,7 +1303,7 @@ def build_parser():
     q.add_argument("user")
     q.add_argument("field")
     q.add_argument("value")
-    change_options(q)
+    change_options(q, quick=True)
     q.set_defaults(func=cmd_user_set)
     q = users.add_parser("key", help="a user's SSH keys, one per device: add, remove, list")
     keys = q.add_subparsers(dest="key_action", required=True, metavar="key_action")
@@ -1168,12 +1311,12 @@ def build_parser():
     k.add_argument("user")
     k.add_argument("--key", action="append", help="the SSH public key (repeat for more)")
     k.add_argument("--key-file", action="append", help="a .pub file (repeat for more)")
-    change_options(k)
+    change_options(k, quick=True)
     k.set_defaults(func=cmd_user_key)
     k = keys.add_parser("remove", help="remove a key (a lost or old device); not the user's last one")
     k.add_argument("user")
     k.add_argument("which", help="the key's fingerprint (SHA256:...), the key itself, or part of its comment")
-    change_options(k)
+    change_options(k, quick=True)
     k.set_defaults(func=cmd_user_key)
     k = keys.add_parser("list", help="a user's keys: fingerprint and comment")
     k.add_argument("user")
@@ -1183,7 +1326,7 @@ def build_parser():
                                ("removed", "remove", "block login and jobs for good; the username is never reused")]:
         q = users.add_parser(verb, help=text)
         q.add_argument("user")
-        change_options(q)
+        change_options(q, quick=True)
         q.set_defaults(func=cmd_user_status(status))
     q = users.add_parser("show", help="one user: account, keys, and each price with where it comes from")
     q.add_argument("user")
@@ -1214,7 +1357,7 @@ def build_parser():
     q.add_argument("customer")
     q.add_argument("field")
     q.add_argument("value")
-    change_options(q)
+    change_options(q, quick=True)
     q.set_defaults(func=cmd_customer_set)
     q = customers.add_parser("list", help="list customers")
     q.add_argument("--json", action="store_true")

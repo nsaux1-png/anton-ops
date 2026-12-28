@@ -1,0 +1,22 @@
+# Whether each customer user can log in, on every machine: SSH key file, login shell, expiry (SOP-142), all
+# users in one command. Imported by main.yml (./cluster apply) and by the quick sync (ansible/sync.yml).
+- name: The login tool (cluster-customer-logins)
+  ansible.builtin.copy:
+    src: cluster-customer-logins
+    dest: /usr/local/sbin/cluster-customer-logins
+    owner: root
+    group: root
+    mode: "0755"
+  register: logins_tool
+
+- name: Customers' SSH keys, login shells and expiry (active users log in; suspended and removed don't)
+  ansible.builtin.command:
+    cmd: "/usr/local/sbin/cluster-customer-logins{{ ' --check' if ansible_check_mode else '' }}"
+    stdin: >-
+      {{ {'users': accounts.users | map('dict2items')
+                   | map('selectattr', 'key', 'in', ['name', 'status', 'ssh_keys'])
+                   | map('items2dict') | list} | to_json }}
+  register: login_changes
+  changed_when: login_changes.stdout | length > 0
+  check_mode: false
+  when: not (ansible_check_mode and logins_tool is changed)

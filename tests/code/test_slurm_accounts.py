@@ -135,5 +135,48 @@ class Plan(unittest.TestCase):
         self.assertNotEqual(sa.days("1-12:00:00"), 1)           # never mistaken for whole days
 
 
+class Main(unittest.TestCase):
+    """main(): makes the changes, then reads Slurm again; anything left means the run failed (the quick sync runs
+    no second check of its own)."""
+
+    def run_main(self, outputs_before, outputs_after, check=False):
+        import io
+        import json
+        reads = {"n": 0}
+        changes, out = [], []
+
+        def run(*args):
+            # read_current() asks for cluster, account, user, assoc, qos: 5 reads, then 5 more after the changes
+            reads["n"] += 1
+            return (outputs_before if reads["n"] <= 5 else outputs_after).get(args[1], "")
+        code = sa.main(["--check"] if check else [], io.StringIO(json.dumps(WANT)), run, changes.append, out.append)
+        return code, changes, out, reads["n"]
+
+    def test_a_change_that_sticks(self):
+        before = dict(SETTLED, assoc=SETTLED["assoc"].replace("c4821|kx47|gres/gpu=6|gres/gpu=6", "c4821|kx47|gres/gpu=4|gres/gpu=4"))
+        code, changes, out, reads = self.run_main(before, SETTLED)
+        self.assertEqual(code, 0)
+        self.assertEqual(out, ["user kx47 (c4821): gpus 4 -> 6, gpus_per_job 4 -> 6"])
+        self.assertEqual(len(changes), 1)
+        self.assertEqual(reads, 10, "it read Slurm again after the change")
+
+    def test_a_change_that_doesnt_stick_fails_the_run(self):
+        before = dict(SETTLED, assoc=SETTLED["assoc"].replace("c4821|kx47|gres/gpu=6|gres/gpu=6", "c4821|kx47|gres/gpu=4|gres/gpu=4"))
+        code, changes, out, reads = self.run_main(before, before)
+        self.assertEqual(code, 1)
+        self.assertTrue(out[-1].startswith("FAILED: not settled; still to change: user kx47"), out)
+
+    def test_settled_reads_once_and_says_nothing(self):
+        code, changes, out, reads = self.run_main(SETTLED, {})
+        self.assertEqual((code, changes, out, reads), (0, [], [], 5))
+
+    def test_check_changes_nothing_and_doesnt_read_again(self):
+        code, changes, out, reads = self.run_main({}, {}, check=True)
+        self.assertEqual(code, 0)
+        self.assertEqual(changes, [])
+        self.assertTrue(out)
+        self.assertEqual(reads, 5)
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -1,0 +1,23 @@
+# Each customer user's limit on /scratch: their GPUs x scratch_gib_per_gpu (SOP-132), every user, active or not
+# (a suspended user's limit stays, so it's right if they come back), all in one command. Imported by main.yml
+# (./cluster apply) and by the quick sync (ansible/sync.yml), where scratch_remount isn't set: /scratch already
+# has its quotas on by then.
+- name: The /scratch limit tool (cluster-scratch-limits)
+  ansible.builtin.copy:
+    src: cluster-scratch-limits
+    dest: /usr/local/sbin/cluster-scratch-limits
+    owner: root
+    group: root
+    mode: "0755"
+  register: scratch_limits_tool
+
+- name: Each user's limit on /scratch (their GPUs x scratch_gib_per_gpu)
+  ansible.builtin.command:
+    cmd: "/usr/local/sbin/cluster-scratch-limits{{ ' --check' if ansible_check_mode else '' }}"
+    stdin: >-
+      {{ {'mount': '/scratch',
+          'limits': accounts | cluster_scratch_limits(scratch_gib_per_gpu, gpu_count)} | to_json }}
+  register: scratch_limit_changes
+  changed_when: scratch_limit_changes.stdout | length > 0
+  check_mode: false
+  when: not (ansible_check_mode and (scratch_limits_tool is changed or scratch_remount | default(false)))

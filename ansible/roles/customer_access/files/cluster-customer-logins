@@ -1,0 +1,172 @@
+#!/usr/bin/python3
+"""Whether each customer user can log in, on this machine (SOP-142): their SSH key file, login shell and
+account expiry, from config/customers.yml. Installed by Ansible (ansible/roles/customer_access); run by
+./cluster apply and by the quick sync (./cluster sync, user set|key|suspend|resume|remove, customer set);
+tested by tests/code/test_customer_logins.py.
+
+Reads what's wanted as JSON on stdin:
+  {"users": [{"name": "kx47", "status": "active", "ssh_keys": ["ssh-ed25519 AAAA... laptop"]},
+             {"name": "zz04", "status": "suspended", "ssh_keys": ["ssh-ed25519 AAAA... zz04@cluster-test"]}]}
+
+  - active: /etc/ssh/authorized_keys/<user> holds exactly their keys, one per line (root:root 0644);
+    shell /bin/bash; no expiry date
+  - suspended or removed: no key file; shell /sbin/nologin; expired on 2 Jan 1970 (day 1: day 0 is
+    ambiguous), so no login of any kind
+Key files of anyone not listed (admins) are left alone. Linux accounts are made by ./cluster apply (role
+accounts): a listed user with no account here gets their key file, and the run fails, saying so.
+
+Prints one line per change, nothing when everything is already right, and checks afterwards that nothing is
+left to change. --check: report only.
+"""
+
+import json
+import os
+import subprocess
+import sys
+import tempfile
+
+KEY_DIR = "/etc/ssh/authorized_keys"
+ACTIVE_SHELL, BLOCKED_SHELL = "/bin/bash", "/sbin/nologin"
+NO_EXPIRY, EXPIRED = "", "1"      # /etc/shadow's expiry field: empty, or days since 1970-01-01
+KEY_MODE = 0o644
+
+
+class NotSettled(Exception):
+    pass
+
+
+def getent(database):
+    """{name: fields} from getent passwd or getent shadow."""
+    out = subprocess.run(["getent", database], check=True, capture_output=True, text=True).stdout
+    return {line.split(":")[0]: line.split(":") for line in out.splitlines() if line.strip()}
+
+
+def read_current(names, key_dir=KEY_DIR, passwd=None, shadow=None):
+    """For each name: {"exists", "shell", "expiry", "keys": text or None, "mode", "owner": (uid, gid)}."""
+    passwd = getent("passwd") if passwd is None else passwd
+    shadow = getent("shadow") if shadow is None else shadow
+    current = {}
+    for name in names:
+        path = os.path.join(key_dir, name)
+        try:
+            with open(path) as f:
+                text = f.read()
+            st = os.stat(path)
+            mode, owner = st.st_mode & 0o7777, (st.st_uid, st.st_gid)
+        except FileNotFoundError:
+            text, mode, owner = None, None, None
+        p = passwd.get(name)
+        s = shadow.get(name)
+        current[name] = {"exists": p is not None, "shell": p[6] if p else None,
+                         "expiry": (s[7] if s and len(s) > 7 else None), "keys": text, "mode": mode, "owner": owner}
+    return current
+
+
+def wanted(user):
+    active = user["status"] == "active"
+    keys = [k.strip() for k in user.get("ssh_keys") or [] if k.strip()]
+    return {"active": active, "keys": ("\n".join(keys) + "\n") if active else None,
+            "shell": ACTIVE_SHELL if active else BLOCKED_SHELL, "expiry": NO_EXPIRY if active else EXPIRED}
+
+
+def plan(want, current):
+    """[(description, action)]: what makes this machine match. Actions: ("write", name, text), ("remove", name),
+    ("perms", name), ("account", name, shell, expiry), ("missing", name): an account apply hasn't made."""
+    steps = []
+    for user in want["users"]:
+        name, w, have = user["name"], wanted(user), current[user["name"]]
+        if w["active"] and not w["keys"].strip():
+            raise ValueError(f"{name} is active but has no SSH keys")   # customers.yml's check refuses this first
+        if w["keys"] is None and have["keys"] is not None:
+            steps.append((f"{name}: key file removed ({user['status']})", ("remove", name)))
+        elif w["keys"] is not None and have["keys"] != w["keys"]:
+            count = w["keys"].count("\n")
+            steps.append((f"{name}: key file {'written' if have['keys'] is None else 'changed'} "
+                          f"({count} key{'s' if count != 1 else ''})", ("write", name, w["keys"])))
+        elif w["keys"] is not None and (have["mode"] != KEY_MODE or have["owner"] != (0, 0)):
+            steps.append((f"{name}: key file made root's, mode 0644", ("perms", name)))
+        if not have["exists"]:
+            steps.append((f"{name}: no account on this machine yet (./cluster apply --tags accounts makes it)",
+                          ("missing", name)))
+            continue
+        if have["shell"] != w["shell"] or have["expiry"] != w["expiry"]:
+            what = []
+            if have["shell"] != w["shell"]:
+                what.append(f"shell {have['shell']} -> {w['shell']}")
+            if have["expiry"] != w["expiry"]:
+                what.append("no expiry date" if w["expiry"] == NO_EXPIRY else "expired (no login)")
+            steps.append((f"{name}: {', '.join(what)}", ("account", name, w["shell"], w["expiry"])))
+    return steps
+
+
+def write_key_file(path, text):
+    """Atomically, in the same folder (so the file gets the folder's SELinux type), root's, 0644."""
+    folder = os.path.dirname(path)
+    fd, tmp = tempfile.mkstemp(dir=folder, prefix=".", suffix=".new")
+    try:
+        with os.fdopen(fd, "w") as f:
+            f.write(text)
+            f.flush()
+            os.fchmod(f.fileno(), KEY_MODE)
+            os.fchown(f.fileno(), 0, 0)
+            os.fsync(f.fileno())
+        os.replace(tmp, path)
+    except BaseException:
+        if os.path.exists(tmp):
+            os.unlink(tmp)
+        raise
+    restorecon(path)
+
+
+def restorecon(path):
+    if os.path.exists("/usr/sbin/restorecon"):
+        subprocess.run(["/usr/sbin/restorecon", path], check=True, capture_output=True)
+
+
+def do(action, key_dir=KEY_DIR, run=subprocess.run):
+    kind, name = action[0], action[1]
+    path = os.path.join(key_dir, name)
+    if kind == "write":
+        write_key_file(path, action[2])
+    elif kind == "remove":
+        os.unlink(path)
+    elif kind == "perms":
+        os.chown(path, 0, 0)
+        os.chmod(path, KEY_MODE)
+        restorecon(path)
+    elif kind == "account":
+        shell, expiry = action[2], action[3]
+        # usermod -e "" clears the expiry date; 1970-01-02 is day 1
+        run(["usermod", "-s", shell, "-e", "" if expiry == NO_EXPIRY else "1970-01-02", name],
+            check=True, capture_output=True, text=True)
+
+
+def main(argv=None, stdin=None, key_dir=KEY_DIR, read=read_current, run=subprocess.run, out=print):
+    argv = sys.argv[1:] if argv is None else argv
+    check = "--check" in argv
+    want = json.load(stdin or sys.stdin)
+    names = [u["name"] for u in want["users"]]
+    steps = plan(want, read(names, key_dir))
+    for description, action in steps:
+        out(description)
+        if not check:
+            do(action, key_dir, run)
+    if check:
+        return 0
+    missing = [a[1] for _, a in steps if a[0] == "missing"]
+    if len(missing) < len(steps):                     # read everything back: did every change stick?
+        left = [d for d, a in plan(want, read(names, key_dir)) if a[0] != "missing"]
+        if left:
+            raise NotSettled("not settled; still to change: " + "; ".join(left))
+    if missing:
+        out(f"FAILED: no account on this machine for {', '.join(missing)}: run ./cluster apply --tags accounts")
+        return 1
+    return 0
+
+
+if __name__ == "__main__":
+    try:
+        sys.exit(main())
+    except NotSettled as e:
+        print(f"FAILED: {e}")
+        sys.exit(1)

@@ -116,22 +116,9 @@
     mode: "0755"
   loop: [cluster-scratch-job-start, cluster-scratch-job-end]
 
-- name: The accounts on this machine (a preview can't set a limit for one the same run would make)
-  ansible.builtin.getent:
-    database: passwd
-
-# Every user, active or not (a suspended user's limit stays, so it's right if they come back).
-- name: Each user's limit on /scratch (their GPUs x scratch_gib_per_gpu)
-  community.general.xfs_quota:
-    type: user
-    name: "{{ item.key }}"
-    bhard: "{{ item.value }}g"
-    mountpoint: /scratch
-    state: present
-  loop: "{{ accounts | cluster_scratch_limits(scratch_gib_per_gpu, gpu_count) | dict2items }}"
-  loop_control:
-    label: "{{ item.key }}: {{ item.value }} GiB"
-  when: not (ansible_check_mode and (scratch_remount or item.key not in ansible_facts.getent_passwd))
+# Every user's limit, in one command (tasks/user_limits.yml, which the quick sync runs too).
+- name: Each user's limit on /scratch
+  ansible.builtin.import_tasks: user_limits.yml
 
 # The head admin runs test jobs too: the whole node's worth, not the 1 GiB default below.
 - name: The head admin's limit on /scratch

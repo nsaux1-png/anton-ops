@@ -20,7 +20,8 @@ Each user's limits are already resolved (user, then company, then defaults: clus
 Admins get an association in the "admin" account and AdminLevel=Administrator.
 Nothing is ever deleted: a user who leaves keeps their records, blocked.
 
-Prints one line per change, nothing when everything is already right. --check: report only.
+Prints one line per change, nothing when everything is already right, and checks afterwards that nothing is
+left to change (exit 1 if something is). --check: report only.
 """
 
 import json
@@ -172,14 +173,24 @@ def plan(want, current):
     return steps
 
 
-def main():
-    check = "--check" in sys.argv[1:]
-    want = json.load(sys.stdin)
-    for description, args in plan(want, read_current(want["cluster"])):
-        print(description)
+def main(argv=None, stdin=None, run=sacctmgr, change=None, out=print):
+    argv = sys.argv[1:] if argv is None else argv
+    change = change or (lambda args: subprocess.run(["sacctmgr", "-i", *args], check=True, capture_output=True,
+                                                     text=True))
+    check = "--check" in argv
+    want = json.load(stdin or sys.stdin)
+    steps = plan(want, read_current(want["cluster"], run))
+    for description, args in steps:
+        out(description)
         if not check:
-            subprocess.run(["sacctmgr", "-i", *args], check=True, capture_output=True, text=True)
+            change(args)
+    if steps and not check:
+        left = plan(want, read_current(want["cluster"], run))
+        if left:
+            out("FAILED: not settled; still to change: " + "; ".join(d for d, _ in left))
+            return 1
+    return 0
 
 
 if __name__ == "__main__":
-    main()
+    sys.exit(main())

@@ -1,0 +1,97 @@
+#!/usr/bin/python3
+"""Each customer user's limit on this node's /scratch (SOP-132): an XFS user quota of scratch_gib_per_gpu GiB
+for each GPU they may hold at once here (clusterlib.config.scratch_limits works the numbers out). Installed
+by Ansible (ansible/roles/scratch); run by ./cluster apply and by the quick sync (./cluster sync, user set,
+customer set...); tested by tests/code/test_scratch_limits.py.
+
+Reads what's wanted as JSON on stdin:
+  {"mount": "/scratch", "limits": {"zz01": 700, "kx47": 3500}}      (GiB)
+
+Every listed user gets their limit, active or not (a suspended user's limit stays, so it's right if they come
+back). A listed user with no account on this machine is skipped, and the run fails, saying so: accounts are
+made by ./cluster apply (role accounts), and xfs_quota needs one to set a limit by name.
+
+Prints one line per change, nothing when everything is already right, and checks afterwards that nothing is
+left to change. --check: report only.
+"""
+
+import json
+import pwd
+import subprocess
+import sys
+
+KIB_PER_GIB = 1024 * 1024
+
+
+class NotSettled(Exception):
+    pass
+
+
+def xfs_quota(mount, command, run=subprocess.run):
+    return run(["xfs_quota", "-x", "-c", command, mount], check=True, capture_output=True, text=True).stdout
+
+
+def parse_report(text):
+    """{username: hard block limit in KiB} from `xfs_quota -x -c 'report -u -b -N'` (columns: user, used,
+    soft, hard, warn/grace). Users without a name (#uid) are left out."""
+    limits = {}
+    for line in text.splitlines():
+        parts = line.split()
+        if len(parts) >= 4 and not parts[0].startswith("#") and parts[3].isdigit():
+            limits[parts[0]] = int(parts[3])
+    return limits
+
+
+def users_here():
+    return {p.pw_name for p in pwd.getpwall()}
+
+
+def plan(want, current, existing):
+    """[(description, action)]: ("limit", user, gib) or ("missing", user)."""
+    steps = []
+    for user, gib in sorted(want["limits"].items()):
+        gib = int(gib)
+        if user not in existing:
+            steps.append((f"{user}: no account on this machine yet (./cluster apply --tags accounts makes it)",
+                          ("missing", user)))
+            continue
+        have = current.get(user, 0)
+        if have != gib * KIB_PER_GIB:
+            steps.append((f"{user}: /scratch limit {have / KIB_PER_GIB:g} GiB -> {gib} GiB", ("limit", user, gib)))
+    return steps
+
+
+def main(argv=None, stdin=None, run=subprocess.run, existing=None, out=print):
+    argv = sys.argv[1:] if argv is None else argv
+    check = "--check" in argv
+    want = json.load(stdin or sys.stdin)
+    mount = want["mount"]
+
+    def current():
+        return parse_report(xfs_quota(mount, "report -u -b -N", run))
+
+    here = users_here() if existing is None else existing
+    steps = plan(want, current(), here)
+    for description, action in steps:
+        out(description)
+        if action[0] == "limit" and not check:
+            xfs_quota(mount, f"limit -u bhard={action[2]}g {action[1]}", run)
+    if check:
+        return 0
+    if any(a[0] == "limit" for _, a in steps):      # read them back: did every change stick?
+        left = [d for d, a in plan(want, current(), here) if a[0] != "missing"]
+        if left:
+            raise NotSettled("not settled; still to change: " + "; ".join(left))
+    missing = [a[1] for _, a in steps if a[0] == "missing"]
+    if missing:
+        out(f"FAILED: no account on this machine for {', '.join(missing)}: run ./cluster apply --tags accounts")
+        return 1
+    return 0
+
+
+if __name__ == "__main__":
+    try:
+        sys.exit(main())
+    except NotSettled as e:
+        print(f"FAILED: {e}")
+        sys.exit(1)

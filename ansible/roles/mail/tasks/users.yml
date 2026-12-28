@@ -1,0 +1,12 @@
+# Each active user's address, for Slurm's job emails (cluster-slurm-mail, SOP-172). Only the slurm user can read
+# it. Imported by main.yml (./cluster apply) and by the quick sync (ansible/sync.yml).
+- name: Each active user's address, for Slurm's job emails
+  ansible.builtin.copy:
+    dest: /etc/cluster/mail-users
+    content: "{{ accounts.users | selectattr('status', 'equalto', 'active') | map(attribute='name')
+                 | zip(accounts.users | selectattr('status', 'equalto', 'active') | map(attribute='email'))
+                 | map('join', ' ') | join('\n') }}\n"
+    owner: root
+    group: slurm
+    mode: "0640"
+  when: not (ansible_check_mode and slurm_packages is defined and slurm_packages is skipped)

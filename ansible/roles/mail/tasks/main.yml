@@ -86,17 +86,10 @@
     group: root
     mode: "0644"
 
-# Slurm's job emails go only to each user's own address (cluster-slurm-mail). Only the slurm user can read it.
+# Slurm's job emails go only to each user's own address (cluster-slurm-mail): tasks/users.yml, which the quick
+# sync runs too.
 - name: Each active user's address, for Slurm's job emails
-  ansible.builtin.copy:
-    dest: /etc/cluster/mail-users
-    content: "{{ accounts.users | selectattr('status', 'equalto', 'active') | map(attribute='name')
-                 | zip(accounts.users | selectattr('status', 'equalto', 'active') | map(attribute='email'))
-                 | map('join', ' ') | join('\n') }}\n"
-    owner: root
-    group: slurm
-    mode: "0640"
-  when: not (ansible_check_mode and slurm_packages is defined and slurm_packages is skipped)
+  ansible.builtin.import_tasks: users.yml
 
 # Counts job emails per user and hour (cluster-slurm-mail runs as slurm); /run is emptied at boot.
 - name: Folder for Slurm's job email counts

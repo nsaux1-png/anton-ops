@@ -10,8 +10,9 @@ For each customer:
   - a project quota with project ID = the group's GID on the customer's folders. It only makes df show
     the limit; a file's owner can change its project, so it isn't the one that's relied on.
 
-Prints one line per change, and nothing when everything is already right.
---check reports what would change and changes nothing. Sizes are GiB.
+Prints one line per change, and nothing when everything is already right; after changing anything, checks
+that nothing is left to change (exit 1 if something is). --check reports what would change and changes
+nothing. Sizes are GiB.
 """
 
 import json
@@ -42,30 +43,41 @@ def project_of(path):
     return int(out.split("=")[1])   # "projid = 20000"
 
 
-def main():
-    check = "--check" in sys.argv[1:]
-    spec = json.load(sys.stdin)
-    mount = spec["mount"]
-    groups = hard_limits_kib(mount, "g")
-    projects = hard_limits_kib(mount, "p")
+def plan(spec, groups, projects, isdir=os.path.isdir, project=project_of):
+    """[(description, xfs_quota command or None)]: None for a folder that's missing (made by ./cluster apply)."""
+    steps = []
     for c in spec["customers"]:
         gid, gib = c["gid"], c["limit_gb"]
         for kind, current in (("g", groups), ("p", projects)):
             have = current.get(gid, 0)
             if have != gib * KIB_PER_GIB:
                 label = "group" if kind == "g" else "project"
-                print(f"{label} {gid}: limit {have / KIB_PER_GIB:g} GiB -> {gib} GiB")
-                if not check:
-                    xfs_quota(mount, f"limit -{kind} bhard={gib}g {gid}")
+                steps.append((f"{label} {gid}: limit {have / KIB_PER_GIB:g} GiB -> {gib} GiB",
+                              f"limit -{kind} bhard={gib}g {gid}"))
         for d in c["dirs"]:
-            if not os.path.isdir(d):
-                print(f"{d}: missing")
+            if not isdir(d):
+                steps.append((f"{d}: missing", None))
                 continue
-            have = project_of(d)
+            have = project(d)
             if have != gid:
-                print(f"{d}: project {have} -> {gid}")
-                if not check:
-                    xfs_quota(mount, f"project -s -p {d} {gid}")
+                steps.append((f"{d}: project {have} -> {gid}", f"project -s -p {d} {gid}"))
+    return steps
+
+
+def main():
+    check = "--check" in sys.argv[1:]
+    spec = json.load(sys.stdin)
+    mount = spec["mount"]
+    steps = plan(spec, hard_limits_kib(mount, "g"), hard_limits_kib(mount, "p"))
+    for description, command in steps:
+        print(description)
+        if command and not check:
+            xfs_quota(mount, command)
+    if any(command for _, command in steps) and not check:
+        left = [d for d, command in plan(spec, hard_limits_kib(mount, "g"), hard_limits_kib(mount, "p")) if command]
+        if left:
+            print("FAILED: not settled; still to change: " + "; ".join(left))
+            sys.exit(1)
 
 
 if __name__ == "__main__":

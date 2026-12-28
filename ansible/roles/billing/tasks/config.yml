@@ -1,0 +1,27 @@
+# The configuration billing uses (customers.yml, uids.yml, rates.yml as last applied), then the ledger's tables,
+# prices and each customer's Slurm credit limit from it (SOP-161). Imported by main.yml (./cluster apply) and by
+# the quick sync (ansible/sync.yml): a price, discount or new limit counts from the moment it's applied.
+- name: The configuration billing uses
+  ansible.builtin.copy:
+    src: "{{ playbook_dir }}/../config/{{ item }}"
+    dest: "/etc/cluster/config/{{ item }}"
+    owner: root
+    group: wheel
+    mode: "0640"
+  loop: [customers.yml, uids.yml, rates.yml]
+
+# The next two run only for real, so a preview can't show them. They follow the code and config copied
+# above, which the preview does show; and the hourly run repeats the sync.
+- name: Ledger tables
+  ansible.builtin.command: /usr/local/sbin/cluster-billing setup
+  register: ledger_setup
+  changed_when: ledger_setup.stdout | length > 0
+  when: not ansible_check_mode
+
+# Every apply and quick sync: a customer added or changed has their prices and Slurm credit limit at once, not
+# only after the next hourly run.
+- name: Prices and Slurm credit limits
+  ansible.builtin.command: /usr/local/sbin/cluster-billing sync
+  register: billing_sync
+  changed_when: billing_sync.stdout | length > 0
+  when: not ansible_check_mode

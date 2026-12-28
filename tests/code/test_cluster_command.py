@@ -89,6 +89,8 @@ class ClusterCommandTest(unittest.TestCase):
         self.assertEqual(self.box.calls_made(), [])
 
     def test_apply_gives_out_ids_and_commits_them_first(self):
+        self.box.git("rm", "-q", "config/uids.yml")              # a repo before its first apply
+        self.box.git("commit", "-qm", "no IDs yet")
         r = self.cluster("apply", "--yes")
         self.assertEqual(r.returncode, 0, r.stdout)
         self.assertTrue(self.box.commits()[0].startswith("Give out IDs: c0001=20000"), self.box.commits())

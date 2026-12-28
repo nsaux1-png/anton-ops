@@ -63,30 +63,10 @@
     group: wheel
     mode: "0750"
 
-- name: The configuration billing uses
-  ansible.builtin.copy:
-    src: "{{ playbook_dir }}/../config/{{ item }}"
-    dest: "/etc/cluster/config/{{ item }}"
-    owner: root
-    group: wheel
-    mode: "0640"
-  loop: [customers.yml, uids.yml, rates.yml]
-
-# The next two run only for real, so a preview can't show them. They follow the code and config copied
-# above, which the preview does show; and the hourly run repeats the sync.
-- name: Ledger tables
-  ansible.builtin.command: /usr/local/sbin/cluster-billing setup
-  register: ledger_setup
-  changed_when: ledger_setup.stdout | length > 0
-  when: not ansible_check_mode
-
-# Every apply: a customer added or changed now has their prices and Slurm credit limit at once, not
-# only after the next hourly run.
-- name: Prices and Slurm credit limits
-  ansible.builtin.command: /usr/local/sbin/cluster-billing sync
-  register: billing_sync
-  changed_when: billing_sync.stdout | length > 0
-  when: not ansible_check_mode
+# The configuration it bills by, then prices and Slurm credit limits from it: tasks/config.yml, which the quick
+# sync runs too.
+- name: Billing's configuration, prices and credit limits
+  ansible.builtin.import_tasks: config.yml
 
 - name: Hourly billing run
   ansible.builtin.copy:

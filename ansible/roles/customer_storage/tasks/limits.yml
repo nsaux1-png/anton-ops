@@ -1,0 +1,19 @@
+# Each customer's storage limit on /raiddrive (SOP-141), every customer in one command. Imported by main.yml
+# (./cluster apply) and by the quick sync (ansible/sync.yml).
+- name: The storage-limit tool
+  ansible.builtin.copy:
+    src: cluster-quota
+    dest: /usr/local/sbin/cluster-quota
+    owner: root
+    group: root
+    mode: "0755"
+  register: quota_tool
+
+- name: Storage limits
+  ansible.builtin.command:
+    cmd: "/usr/local/sbin/cluster-quota{{ ' --check' if ansible_check_mode else '' }}"
+    stdin: "{{ accounts | cluster_quota_spec | to_json }}"
+  register: quota_changes
+  changed_when: quota_changes.stdout | length > 0
+  check_mode: false
+  when: not (ansible_check_mode and quota_tool is changed)
