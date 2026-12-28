@@ -113,4 +113,8 @@ customers:
     name: "Test customer 4 (made again by test_quick_add)"
     test: true
     storage_gb: 1
-    users: {}
+    users:
+      zz07:
+        name: "Test user 7 (made again by test_quick_add)"
+        email: "test-zz07@localhost"
+        ssh_key_file: "/etc/cluster/test-keys/zz07.pub"
