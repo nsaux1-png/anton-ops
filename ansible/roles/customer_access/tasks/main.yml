@@ -15,23 +15,10 @@
 - name: Customers' logins
   ansible.builtin.import_tasks: logins.yml
 
+# sshd's rules for customers' groups: tasks/sshd.yml, which the quick sync runs too (a new customer's group must
+# be in them before its users can log in).
 - name: sshd rules for customers
-  ansible.builtin.blockinfile:
-    path: /etc/ssh/sshd_config
-    marker: "# {mark} customer access (managed by Ansible, ansible/roles/customer_access, SOP-142)"
-    insertafter: EOF
-    validate: /usr/sbin/sshd -t -f %s
-    block: |
-      Match Group {{ accounts.customers | map(attribute='code') | join(',') }}
-          AuthorizedKeysFile /etc/ssh/authorized_keys/%u
-          PasswordAuthentication no
-          KbdInteractiveAuthentication no
-      Match User zz* Address *,!127.0.0.1,!::1,!{{ cluster_network }}
-          PubkeyAuthentication no
-          PasswordAuthentication no
-          KbdInteractiveAuthentication no
-      Match all
-  notify: Reload sshd
+  ansible.builtin.import_tasks: sshd.yml
 
 - name: Folder for sshd's systemd settings
   ansible.builtin.file:

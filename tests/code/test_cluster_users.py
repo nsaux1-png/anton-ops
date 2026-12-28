@@ -45,7 +45,7 @@ class UserCommands(unittest.TestCase):
         self.assertEqual(self.uids()["groups"]["c4821"], 20001)
         self.assertEqual(self.commits()[:2][::-1], [f"Add user {name} to c4821", self.commits()[0]])
         self.assertTrue(self.commits()[0].startswith("Give out IDs:"))
-        self.assertIn("Done and settled.", r.stdout)
+        self.assertIn("the machines match commit", r.stdout)
         self.assertEqual(self.git("status", "--porcelain"), "")
 
     def test_user_add_prints_the_welcome_message_to_send(self):
@@ -72,19 +72,18 @@ class UserCommands(unittest.TestCase):
         r = self.cluster("user", "welcome", "nobody")
         self.assertEqual(r.returncode, 2)
 
-    def test_new_accounts_apply_only_the_roles_that_read_customers_yml(self):
+    def test_account_changes_take_the_quick_sync_and_full_takes_everything(self):
         r = self.cluster("user", "add", "c4821", "--name", "Bob", "--email", "bob@acme.example", "--key", NEW_KEY,
                          "--yes")
         self.assertEqual(r.returncode, 0, r.stdout)
         calls = self.box.calls_made()
-        self.assertEqual(len(calls), 3, calls)          # preview, apply, check
-        self.assertTrue(all("site.yml --tags accounts" in c for c in calls), calls)
-        # Changes to existing accounts take the quick sync (tests/code/test_quick_sync_command.py); --full: all of it
+        self.assertEqual(len(calls), 1, calls)          # the quick sync (tests/code/test_quick_sync_command.py)
+        self.assertTrue(calls[0].endswith("sync.yml --diff"), calls)
         os.remove(self.box.state)                       # the fake machines have something to change again
         r = self.cluster("user", "resume", "kx47", "--yes", "--full")
         self.assertEqual(r.returncode, 0, r.stdout)
-        later = self.box.calls_made()[3:]
-        self.assertEqual(len(later), 3, later)
+        later = self.box.calls_made()[1:]
+        self.assertEqual(len(later), 3, later)          # preview, apply, check
         self.assertTrue(all("site.yml" in c and "--tags" not in c for c in later), later)
 
     def test_every_role_that_reads_customers_yml_is_tagged(self):

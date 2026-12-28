@@ -1,0 +1,183 @@
+#!/usr/bin/python3
+"""Customers' groups and users on this machine (SOP-141), from config/customers.yml and config/uids.yml: the
+same UID and GID everywhere, only the customer's group, no password (SSH keys only), no real name, home
+/cluster/home/<user>, and no sub-UID or sub-GID ranges. Installed by Ansible (ansible/roles/accounts); run by
+./cluster apply and by the quick sync (./cluster sync, user add, customer add, user set...); tested by
+tests/code/test_accounts_tool.py.
+
+Reads what's wanted as JSON on stdin:
+  {"customers": [{"code": "c4821", "gid": 20001}],
+   "users": [{"name": "kx47", "uid": 10101, "customer": "c4821"}]}
+
+A new user is made locked (shell /sbin/nologin, expired): cluster-customer-logins, which runs right after
+this, opens it if they're active and puts their key in place. Nothing is ever deleted or renumbered: a group or
+user whose ID here isn't the one in uids.yml, or an ID that belongs to someone else, fails the run for a person
+to look at (changing an ID would leave their files owned by a number nobody has).
+
+Prints one line per change, nothing when everything is already right, and after changing anything reads it all
+back (exit 1 if anything is left). --check: report only.
+"""
+
+import json
+import os
+import subprocess
+import sys
+import tempfile
+
+HOME_BASE = "/cluster/home"
+SUBID_FILES = ("/etc/subuid", "/etc/subgid")
+NO_PASSWORD = "!!"
+
+
+class NotSettled(Exception):
+    pass
+
+
+def getent(database):
+    out = subprocess.run(["getent", database], check=True, capture_output=True, text=True).stdout
+    return [line.split(":") for line in out.splitlines() if line.strip()]
+
+
+def read_current(subid_files=SUBID_FILES):
+    groups = {g[0]: {"gid": int(g[2]), "members": [m for m in g[3].split(",") if m]} for g in getent("group")}
+    users = {p[0]: {"uid": int(p[2]), "gid": int(p[3]), "gecos": p[4], "home": p[5]} for p in getent("passwd")}
+    for s in getent("shadow"):
+        if s[0] in users:
+            users[s[0]]["password"] = s[1]
+    subids = {}
+    for path in subid_files:
+        try:
+            with open(path) as f:
+                subids[path] = f.read().splitlines(True)
+        except FileNotFoundError:
+            subids[path] = []
+    return {"groups": groups, "users": users, "subids": subids}
+
+
+def plan(want, current, home_base=HOME_BASE):
+    """[(description, action)]. Actions: ("groupadd", code, gid), ("useradd", user), ("usermod", name, [args]),
+    ("subids", path, kept lines), ("conflict", text): a mismatch a person must sort out."""
+    steps = []
+    groups, users = current["groups"], current["users"]
+    gid_owner = {g["gid"]: name for name, g in groups.items()}
+    uid_owner = {u["uid"]: name for name, u in users.items()}
+    for c in want["customers"]:
+        code, gid = c["code"], int(c["gid"])
+        have = groups.get(code)
+        if have is None:
+            if gid in gid_owner:
+                steps.append((f"group {code}: GID {gid} already belongs to group {gid_owner[gid]} here",
+                              ("conflict", code)))
+            else:
+                steps.append((f"group {code} (GID {gid}) added", ("groupadd", code, gid)))
+        elif have["gid"] != gid:
+            steps.append((f"group {code} has GID {have['gid']} here, but uids.yml says {gid}: fix by hand",
+                          ("conflict", code)))
+    gids = {c["code"]: int(c["gid"]) for c in want["customers"]}
+    no_group = {a[1] for _, a in steps if a[0] == "conflict"}
+    for u in want["users"]:
+        name, uid, code = u["name"], int(u["uid"]), u["customer"]
+        home = f"{home_base}/{name}"
+        have = users.get(name)
+        if code in no_group:
+            steps.append((f"user {name}: skipped, its group {code} isn't right here", ("conflict", name)))
+            continue
+        if have is None:
+            if uid in uid_owner:
+                steps.append((f"user {name}: UID {uid} already belongs to {uid_owner[uid]} here", ("conflict", name)))
+            else:
+                steps.append((f"user {name} (UID {uid}, group {code}) added, locked until its login is set up",
+                              ("useradd", {"name": name, "uid": uid, "group": code, "home": home})))
+            continue
+        if have["uid"] != uid:
+            steps.append((f"user {name} has UID {have['uid']} here, but uids.yml says {uid}: fix by hand",
+                          ("conflict", name)))
+            continue
+        fixes, what = [], []
+        if have["gid"] != gids[code]:
+            fixes += ["-g", code]
+            what.append(f"group -> {code}")
+        if have["home"] != home:
+            fixes += ["-d", home]
+            what.append(f"home -> {home}")
+        if have["gecos"] != "":
+            fixes += ["-c", ""]
+            what.append("no real name")
+        if have.get("password") != NO_PASSWORD:
+            fixes += ["-p", NO_PASSWORD]
+            what.append("no password")
+        others = sorted(g for g, info in groups.items() if name in info["members"])
+        if others:
+            fixes += ["-G", ""]
+            what.append(f"not in {', '.join(others)}")
+        if fixes:
+            steps.append((f"user {name}: {', '.join(what)}", ("usermod", name, fixes)))
+    names = {u["name"] for u in want["users"]}
+    for path, lines in current["subids"].items():
+        kept = [line for line in lines if line.split(":")[0] not in names]
+        if kept != lines:
+            gone = sorted({line.split(":")[0] for line in lines} & names)
+            steps.append((f"{path}: no ranges for {', '.join(gone)}", ("subids", path, kept)))
+    return steps
+
+
+def rewrite(path, lines):
+    """Atomically, keeping the file's owner, mode and SELinux type."""
+    st = os.stat(path)
+    fd, tmp = tempfile.mkstemp(dir=os.path.dirname(path), prefix=".", suffix=".new")
+    try:
+        with os.fdopen(fd, "w") as f:
+            f.writelines(lines)
+            os.fchmod(f.fileno(), st.st_mode & 0o7777)
+            os.fchown(f.fileno(), st.st_uid, st.st_gid)
+        os.replace(tmp, path)
+    except BaseException:
+        if os.path.exists(tmp):
+            os.unlink(tmp)
+        raise
+    if os.path.exists("/usr/sbin/restorecon"):
+        subprocess.run(["/usr/sbin/restorecon", path], check=True, capture_output=True)
+
+
+def do(action, run=subprocess.run, write=rewrite):
+    kind = action[0]
+    if kind == "groupadd":
+        run(["groupadd", "-g", str(action[2]), action[1]], check=True, capture_output=True, text=True)
+    elif kind == "useradd":
+        u = action[1]
+        # -K: no sub-ID ranges, whatever /etc/login.defs says (role accounts sets it there too)
+        run(["useradd", "-u", str(u["uid"]), "-g", u["group"], "-M", "-d", u["home"], "-c", "", "-p", NO_PASSWORD,
+             "-s", "/sbin/nologin", "-e", "1970-01-02", "-K", "SUB_UID_COUNT=0", "-K", "SUB_GID_COUNT=0", u["name"]],
+            check=True, capture_output=True, text=True)
+    elif kind == "usermod":
+        run(["usermod", *action[2], action[1]], check=True, capture_output=True, text=True)
+    elif kind == "subids":
+        write(action[1], action[2])
+
+
+def main(argv=None, stdin=None, read=read_current, run=subprocess.run, write=rewrite, out=print):
+    argv = sys.argv[1:] if argv is None else argv
+    check = "--check" in argv
+    want = json.load(stdin or sys.stdin)
+    steps = plan(want, read())
+    for description, action in steps:
+        out(description)
+        if not check and action[0] != "conflict":
+            do(action, run, write)
+    conflicts = [d for d, a in steps if a[0] == "conflict"]
+    if not check and len(conflicts) < len(steps):        # read everything back: did every change stick?
+        left = [d for d, a in plan(want, read()) if a[0] != "conflict"]
+        if left:
+            raise NotSettled("not settled; still to change: " + "; ".join(left))
+    if conflicts:
+        out("FAILED: " + "; ".join(conflicts))
+        return 1
+    return 0
+
+
+if __name__ == "__main__":
+    try:
+        sys.exit(main())
+    except NotSettled as e:
+        print(f"FAILED: {e}")
+        sys.exit(1)

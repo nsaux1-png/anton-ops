@@ -13,24 +13,33 @@ import yaml
 REPO = os.path.dirname(os.path.dirname(os.path.dirname(os.path.realpath(__file__))))
 ANSIBLE = os.path.join(REPO, "ansible")
 
-# Roles site.yml tags "accounts" (they read customers.yml) whose work only a new customer or user needs, so the
-# quick sync leaves them to ./cluster apply --tags accounts (user add and customer add run it). A role added to
-# the "accounts" tag must go in sync.yml or here, with the reason.
-NEW_ACCOUNTS_ONLY = {
-    "accounts": "Linux users and groups with fixed IDs, and no sub-ID ranges: made once per new account "
-                "(their login shell and expiry are cluster-customer-logins', in customer_access/logins.yml)",
-    "admin_access": "admins' keys and sshd's settings; it deletes key files of users who aren't active, and "
-                    "customer_access/logins.yml does that for customers itself",
-    "login_node": "each user's limits on the login node, by UID: the same for every user, set when they're made",
+# Roles site.yml tags "accounts" (they read customers.yml) that the quick sync doesn't run, with the reason. A
+# role added to the "accounts" tag must go in sync.yml or here.
+NOT_IN_SYNC = {
+    "admin_access": "admins' keys and sshd's settings; it also deletes key files of users who aren't active, which "
+                    "customer_access/logins.yml does for customers itself",
 }
-# Parts of a role in both: site.yml runs the whole role, sync.yml only this task file.
-IN_SYNC = {"customer_access": "logins", "slurm_accounts": "main", "mail": "users", "customer_storage": "limits",
-           "billing": "config", "scratch": "user_limits"}
+# Tasks that read the customers outside the task files the quick sync runs, with the reason.
+READ_OUTSIDE_SYNC = {
+    ("admin_access", "No key files for anyone who isn't a current admin or an active customer user"):
+        "keeps admins' and active customers' key files; cluster-customer-logins already removes inactive customers'",
+}
+# The parts of each role the quick sync runs, in order (site.yml runs the whole role).
+IN_SYNC = [("accounts", "users"), ("customer_access", "logins"), ("customer_access", "sshd"),
+           ("customer_storage", "folders"), ("customer_storage", "limits"), ("slurm_accounts", "main"),
+           ("mail", "users"), ("billing", "config"), ("login_node", "user_limits"), ("scratch", "user_limits")]
 # The commands the quick sync runs: each is one call for every customer or user, and checks its own work (or,
 # for billing, is repeated hourly). A new one needs the same, and its own tests.
-SYNC_COMMANDS = {"/usr/local/sbin/cluster-customer-logins", "/usr/local/sbin/cluster-slurm-accounts",
-                 "/usr/local/sbin/cluster-quota", "/usr/local/sbin/cluster-scratch-limits",
+SYNC_COMMANDS = {"/usr/local/sbin/cluster-accounts", "/usr/local/sbin/cluster-customer-logins",
+                 "/usr/local/sbin/cluster-customer-folders", "/usr/local/sbin/cluster-quota",
+                 "/usr/local/sbin/cluster-slurm-accounts", "/usr/local/sbin/cluster-login-limits",
+                 "/usr/local/sbin/cluster-scratch-limits",
                  "/usr/local/sbin/cluster-billing setup", "/usr/local/sbin/cluster-billing sync"}
+READS_CUSTOMERS = re.compile(r"\baccounts(\.|\s*\|)")
+TOOLS = ("accounts/files/cluster-accounts", "customer_access/files/cluster-customer-logins",
+         "customer_storage/files/cluster-customer-folders", "customer_storage/files/cluster-quota",
+         "slurm_accounts/files/cluster-slurm-accounts", "login_node/files/cluster-login-limits",
+         "scratch/files/cluster-scratch-limits")
 
 
 class Loader(yaml.SafeLoader):
@@ -72,17 +81,34 @@ def tasks_of(role, name):
 
 
 class SyncPlaybook(unittest.TestCase):
-    def test_every_accounts_role_is_in_the_sync_or_listed_as_new_accounts_only(self):
+    def test_every_accounts_role_is_in_the_sync_or_says_why_not(self):
         roles = set(accounts_roles())
         self.assertTrue(roles)
         in_sync = {role for role, _ in sync_imports()}
-        self.assertEqual(roles - in_sync - set(NEW_ACCOUNTS_ONLY), set(),
-                         "a role reads customers.yml, but neither the quick sync runs it nor NEW_ACCOUNTS_ONLY says why not")
+        self.assertEqual(roles - in_sync - set(NOT_IN_SYNC), set(),
+                         "a role reads customers.yml, but neither the quick sync runs it nor NOT_IN_SYNC says why not")
         self.assertEqual(in_sync - roles, set(), "the quick sync runs a role that ./cluster apply --tags accounts doesn't")
-        self.assertEqual(in_sync & set(NEW_ACCOUNTS_ONLY), set())
+        self.assertEqual(in_sync & set(NOT_IN_SYNC), set())
+
+    def test_every_task_that_reads_the_customers_is_in_the_sync(self):
+        """So a new customer or user, or any change to one, needs nothing the quick sync doesn't do."""
+        synced = set(sync_imports())
+        found, in_sync = [], 0
+        for path in sorted(glob.glob(os.path.join(ANSIBLE, "roles", "*", "tasks", "*.yml"))):
+            role, name = path.split(os.sep)[-3], os.path.basename(path)[:-4]
+            for task in load(path) or []:
+                body = {k: v for k, v in task.items() if k != "name"}
+                if not READS_CUSTOMERS.search(yaml.safe_dump(body)):
+                    continue
+                if (role, name) in synced:
+                    in_sync += 1
+                elif (role, task.get("name")) not in READ_OUTSIDE_SYNC:
+                    found.append(f"{role}/{name}.yml: {task.get('name')}")
+        self.assertEqual(found, [], "these read the customers but the quick sync doesn't run them")
+        self.assertGreaterEqual(in_sync, 9, "the check sees the tasks it should (one per tool, sshd, the email list)")
 
     def test_it_imports_exactly_the_parts_listed(self):
-        self.assertEqual(dict(sync_imports()), IN_SYNC)
+        self.assertEqual(sync_imports(), IN_SYNC)
 
     def test_each_part_is_also_what_apply_runs(self):
         """A task file the sync runs is imported by its role's main.yml, so ./cluster apply runs the very same tasks."""
@@ -104,11 +130,6 @@ class SyncPlaybook(unittest.TestCase):
         [play] = load(os.path.join(ANSIBLE, "sync.yml"))
         self.assertIs(play["gather_facts"], False)
         self.assertEqual(play["strategy"], "free")
-        for role, name in sync_imports():
-            for task in tasks_of(role, name):
-                with self.subTest(role=role, task=task.get("name")):
-                    loop = str(task.get("loop", ""))
-                    self.assertNotRegex(loop, r"accounts\.(users|customers)", "one command for everyone, not a step each")
 
     def test_it_runs_only_the_known_self_checking_commands(self):
         found = set()
@@ -120,9 +141,8 @@ class SyncPlaybook(unittest.TestCase):
                     found.add(re.sub(r"\{\{.*?\}\}", "", text).strip())
         self.assertEqual(found, SYNC_COMMANDS)
 
-    def test_the_new_tools_verify_their_own_work(self):
-        for path in ("customer_access/files/cluster-customer-logins", "scratch/files/cluster-scratch-limits",
-                     "slurm_accounts/files/cluster-slurm-accounts", "customer_storage/files/cluster-quota"):
+    def test_the_tools_verify_their_own_work(self):
+        for path in TOOLS:
             with self.subTest(tool=path):
                 with open(os.path.join(ANSIBLE, "roles", path)) as f:
                     self.assertIn("not settled", f.read())
@@ -135,18 +155,21 @@ class SyncPlaybook(unittest.TestCase):
                                     "--syntax-check"], cwd=ANSIBLE, env=env, capture_output=True, text=True)
                 self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
 
-    def test_the_old_per_user_steps_are_gone_from_the_roles(self):
-        """Key files, shells and expiry, and /scratch limits each have one place now (the tools above)."""
-        for role, name in (("customer_access", "main"), ("scratch", "main"), ("accounts", "main")):
-            for task in tasks_of(role, name):
-                with self.subTest(role=role, task=task.get("name")):
-                    self.assertNotIn("cluster_scratch_limits", str(task.get("loop", "")))
-                    user = task.get("ansible.builtin.user") or {}
-                    self.assertNotIn("shell", user)
-                    self.assertNotIn("expires", user)
-                    copy = task.get("ansible.builtin.copy") or {}
-                    self.assertNotIn("/etc/ssh/authorized_keys/{{ item", str(copy.get("dest", "")))
+    def test_no_role_takes_a_step_per_customer_or_user(self):
+        """One command for everyone (the tools above), so no account command gets slower as accounts are added."""
+        for path in sorted(glob.glob(os.path.join(ANSIBLE, "roles", "*", "tasks", "*.yml"))):
+            for task in load(path) or []:
+                with self.subTest(file=os.path.relpath(path, ANSIBLE), task=task.get("name")):
+                    self.assertNotRegex(str(task.get("loop", "")), r"accounts(\.|\s*\|)")
+                    self.assertNotIn("with_items", task)
 
+    def test_the_users_module_isnt_used_for_customers(self):
+        """cluster-accounts makes and keeps customers' users; cluster-customer-logins their shell and expiry."""
+        for path in sorted(glob.glob(os.path.join(ANSIBLE, "roles", "*", "tasks", "*.yml"))):
+            for task in load(path) or []:
+                with self.subTest(file=os.path.relpath(path, ANSIBLE), task=task.get("name")):
+                    self.assertNotIn("accounts", str(task.get("ansible.builtin.user", "")))
+                    self.assertNotIn("accounts", str(task.get("ansible.builtin.group", "")))
 
 if __name__ == "__main__":
     unittest.main()

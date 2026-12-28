@@ -1,53 +1,9 @@
 # Customers' folders and storage limits on the storage server (SOP-141).
-- name: Home folders, private to each user
-  ansible.builtin.file:
-    path: "/raiddrive/cluster/home/{{ item.name }}"
-    state: directory
-    owner: "{{ item.uid }}"
-    group: "{{ item.gid }}"
-    mode: "0700"
-  loop: "{{ accounts.users }}"
-  loop_control:
-    label: "{{ item.name }}"
-  register: homes
-
-# In a preview, new home folders don't exist yet, so this waits for the real run.
-- name: Standard shell settings in home folders (only where missing)
-  ansible.builtin.copy:
-    src: "/etc/skel/{{ item.1 }}"
-    remote_src: true
-    dest: "/raiddrive/cluster/home/{{ item.0.name }}/{{ item.1 }}"
-    owner: "{{ item.0.uid }}"
-    group: "{{ item.0.gid }}"
-    mode: "0644"
-    force: false
-  loop: "{{ accounts.users | product(['.bashrc', '.bash_profile', '.bash_logout']) | list }}"
-  loop_control:
-    label: "{{ item.0.name }}/{{ item.1 }}"
-  when: not (ansible_check_mode and homes is changed)
-
-# The guide for AI agents, where they look first: a link in each home, made only if nothing is there (an
-# agent's or the user's own AGENTS.md is never replaced, and the user may delete the link).
-- name: AGENTS.md in home folders (a link, only where missing)
-  ansible.builtin.command:
-    cmd: ln -s /cluster/docs/AGENTS.md /raiddrive/cluster/home/{{ item.name }}/AGENTS.md
-    creates: /raiddrive/cluster/home/{{ item.name }}/AGENTS.md
-  loop: "{{ accounts.users }}"
-  loop_control:
-    label: "{{ item.name }}"
-  when: not (ansible_check_mode and homes is changed)
-
-# setgid: new files belong to the customer's group, so they count against the customer's limit.
-- name: Project folders, shared by each customer's users
-  ansible.builtin.file:
-    path: "/raiddrive/cluster/projects/{{ item.code }}"
-    state: directory
-    owner: root
-    group: "{{ item.gid }}"
-    mode: "2770"
-  loop: "{{ accounts.customers }}"
-  loop_control:
-    label: "{{ item.code }}"
+# Home folders (with the standard shell settings and the agents' guide where missing) and project folders: one
+# command for everyone (tasks/folders.yml, which the quick sync runs too). Before the limits, which give the
+# folders their customer's project ID.
+- name: Customers' folders
+  ansible.builtin.import_tasks: folders.yml
 
 # Each customer's storage limit: tasks/limits.yml, which the quick sync runs too.
 - name: Storage limits

@@ -374,33 +374,22 @@ def _run_playbook_from(args, log, playbook_file, root):
 
 # --- the quick sync ---------------------------------------------------------------------------------
 
-def new_accounts(config, uids):
-    """Customers and users in customers.yml the machines can't have yet (no IDs in uids.yml)."""
-    found = [f"customer {code}" for code in config["customers"] if code not in uids["groups"]]
-    for c in config["customers"].values():
-        found += [f"user {name}" for name in (c.get("users") or {}) if name not in uids["users"]]
-    return found
-
-
 def run_sync(args, log, ask=False):
-    """The quick sync (ansible/sync.yml, SOP-210): only the steps a change to existing customers and users needs,
-    each one command for everyone, once: no preview, no second check run, no code tests (those run in the test
-    suite, tests/live/test_quick_sync.py). Each step's tool checks its own work, and the run fails if anything
-    is left. From a frozen copy of the commit, under the apply lock, like ./cluster apply."""
+    """The quick sync (ansible/sync.yml, SOP-210): every step a customer's or user's account needs, each one
+    command for everyone, once: no preview, no second check run, no code tests (those run in the test suite:
+    tests/live/test_quick_sync.py, test_quick_add.py). Each step's tool checks its own work, and the run fails if
+    anything is left. New customers and users get their IDs first (committed, as ./cluster apply does). From a
+    frozen copy of the commit, under the apply lock, like ./cluster apply."""
     lock_playbook_runs(log)
     if log.uncommitted:
         raise Refused("The repo has uncommitted changes. Commit them first, so the machines match a commit.")
     import shutil
     started = time.time()
+    prepare_config(log)          # IDs for new customers and users (commits uids.yml), test users' keys
     root = snapshot(log, False)
     try:
         use_test_customers(args, log, root)
         check_copy(root)
-        new = new_accounts(cfg.load(os.path.join(root, "config", "customers.yml")),
-                           cfg.load_uids(os.path.join(root, "config", "uids.yml")))
-        if new:
-            raise Refused(f"New on the machines: {', '.join(new)}. The quick sync only changes existing accounts; "
-                          f"./cluster apply --tags accounts makes new ones (user add and customer add do it).")
         if ask:
             confirm(log, f"Quick sync: bring the machines in line with commit {log.commit}?", args.yes)
         ansible_dir = os.path.join(root, "ansible")
@@ -887,10 +876,9 @@ def prepare_config(log):
     return config
 
 
-def change_config(args, log, message, edit, quick=False):
+def change_config(args, log, message, edit):
     """Change customers.yml with edit(text) -> text: show the change, check it, commit it, apply it: with the
-    quick sync (quick: a change to existing customers and users), or the parts of ./cluster apply that read
-    customers.yml (new customers and users), or everything (--full)."""
+    quick sync (SOP-210), or everything (--full: ./cluster apply)."""
     lock_playbook_runs(log)    # before the commit: a change committed under a running apply could break it
     if log.uncommitted:
         raise Refused("The repo has uncommitted changes. Commit them first.")
@@ -905,10 +893,6 @@ def change_config(args, log, message, edit, quick=False):
     log.say("-- Change to config/customers.yml:")
     log.say("".join(difflib.unified_diff(before.splitlines(True), after.splitlines(True),
                                          "customers.yml", "customers.yml")).rstrip())
-    if quick and not args.full:
-        new = new_accounts(cfg.parse(after), cfg.load_uids())
-        if new:   # an account apply never finished making: the quick sync can't change it, so commit nothing
-            raise Refused(f"Not on the machines yet: {', '.join(new)}. Run ./cluster apply --tags accounts first.")
     if args.dry_run:
         log.say("Dry run: customers.yml wasn't changed.")
         return EXIT_OK
@@ -917,13 +901,9 @@ def change_config(args, log, message, edit, quick=False):
         f.write(after)
     commit(log, message, [cfg.CUSTOMERS_FILE])
     log.uncommitted = ""
-    if quick and not args.full:
-        return run_sync(args, log)
-    if not args.full:
-        # Only the roles that read customers.yml (tag "accounts" in site.yml): minutes, not a quarter of an hour.
-        args.tags = "accounts"
-        log.say("Applying the parts that read customers.yml (tag accounts; --full for everything).")
-    return run_playbook(args, log, "site.yml")
+    if args.full:
+        return run_playbook(args, log, "site.yml")
+    return run_sync(args, log)
 
 
 def read_key_file(path):
@@ -1078,7 +1058,7 @@ def typed(table, field, value):
 def cmd_user_set(args, log):
     value = typed(USER_SETTABLE, args.field, args.value)
     return change_config(args, log, f"Set {args.user} {args.field}",
-                         lambda text: cfg.set_user_field_text(text, args.user, args.field, value), quick=True)
+                         lambda text: cfg.set_user_field_text(text, args.user, args.field, value))
 
 
 def cmd_user_key(args, log):
@@ -1099,17 +1079,17 @@ def cmd_user_key(args, log):
                 text = cfg.add_user_key_text(text, args.user, key)
             return text
         what = ", ".join(cfg.fingerprint(k) for k in keys)
-        return change_config(args, log, f"User {args.user}: add SSH key {what}", edit, quick=True)
+        return change_config(args, log, f"User {args.user}: add SSH key {what}", edit)
     key = cfg.match_user_key(user.get("ssh_keys") or [], args.which)
     return change_config(args, log, f"User {args.user}: remove SSH key {cfg.fingerprint(key)}",
-                         lambda text: cfg.remove_user_key_text(text, args.user, args.which), quick=True)
+                         lambda text: cfg.remove_user_key_text(text, args.user, args.which))
 
 
 def cmd_user_status(status):
     def run(args, log):
         cfg.find_user(cfg.load(), args.user)
         return change_config(args, log, f"User {args.user}: {status}",
-                             lambda text: cfg.set_user_field_text(text, args.user, "status", status), quick=True)
+                             lambda text: cfg.set_user_field_text(text, args.user, "status", status))
     return run
 
 
@@ -1133,7 +1113,7 @@ def cmd_customer_add(args, log):
 def cmd_customer_set(args, log):
     value = typed(CUSTOMER_SETTABLE, args.field, args.value)
     return change_config(args, log, f"Set {args.customer} {args.field}",
-                         lambda text: cfg.set_customer_field_text(text, args.customer, args.field, value), quick=True)
+                         lambda text: cfg.set_customer_field_text(text, args.customer, args.field, value))
 
 
 def print_rows(rows, columns, as_json):
@@ -1207,15 +1187,15 @@ def build_parser():
                             "only in test customers (the live tests)")
         p.set_defaults(func=func)
 
-    p = sub.add_parser("sync", help="the quick sync: logins, limits, prices and storage limits from the committed "
+    p = sub.add_parser("sync", help="the quick sync: every customer's and user's account from the committed "
                                     "customers.yml and rates.yml, in seconds (SOP-210)",
-                       description="Brings the machines in line with the committed customers.yml, uids.yml and "
-                                   "rates.yml, doing only what a change to existing customers and users needs\n"
-                                   "(ansible/sync.yml): key files, login shells and expiry, Slurm limits, job-email "
-                                   "addresses, storage limits,\nbilling's config, prices and credit limits, /scratch "
-                                   "limits. New customers and users need ./cluster apply --tags accounts.\n"
-                                   "user set, user key, user suspend|resume|remove and customer set run it "
-                                   "themselves after committing.",
+                       description="Brings the machines in line with the committed customers.yml and rates.yml, doing "
+                                   "only what customers' and users' accounts need (ansible/sync.yml):\n"
+                                   "groups and users, key files, login shells and expiry, sshd's rules, home and "
+                                   "project folders, storage limits, Slurm accounts\nand limits, job-email addresses, "
+                                   "billing's config, prices and credit limits, login-node limits, /scratch limits.\n"
+                                   "New customers and users get their IDs first (committed). Every ./cluster user and "
+                                   "customer command runs it itself after committing.",
                        formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("--dry-run", action="store_true", help="only show what would change")
     p.add_argument("--yes", action="store_true", help="don't ask (for cron and agents)")
@@ -1279,12 +1259,11 @@ def build_parser():
     p = sub.add_parser("runs", help="list recent runs from the run log")
     p.add_argument("-n", type=int, default=20, help="how many (default 20)")
 
-    def change_options(p, quick=False):
+    def change_options(p):
         p.add_argument("--dry-run", action="store_true", help="only show the change")
         p.add_argument("--yes", action="store_true", help="don't ask (for cron and agents)")
         p.add_argument("--full", action="store_true",
-                       help="apply everything afterwards (./cluster apply), not only the quick sync" if quick else
-                       "apply everything afterwards, not only the parts that read customers.yml")
+                       help="apply everything afterwards (./cluster apply), not only the quick sync")
         p.set_defaults(limit=None, tags=None, allow_dirty=False)
 
     p = sub.add_parser("user", help="customers' users: ask-for-key, add, welcome, set, key, suspend, resume, remove, list")
@@ -1303,7 +1282,7 @@ def build_parser():
     q.add_argument("user")
     q.add_argument("field")
     q.add_argument("value")
-    change_options(q, quick=True)
+    change_options(q)
     q.set_defaults(func=cmd_user_set)
     q = users.add_parser("key", help="a user's SSH keys, one per device: add, remove, list")
     keys = q.add_subparsers(dest="key_action", required=True, metavar="key_action")
@@ -1311,12 +1290,12 @@ def build_parser():
     k.add_argument("user")
     k.add_argument("--key", action="append", help="the SSH public key (repeat for more)")
     k.add_argument("--key-file", action="append", help="a .pub file (repeat for more)")
-    change_options(k, quick=True)
+    change_options(k)
     k.set_defaults(func=cmd_user_key)
     k = keys.add_parser("remove", help="remove a key (a lost or old device); not the user's last one")
     k.add_argument("user")
     k.add_argument("which", help="the key's fingerprint (SHA256:...), the key itself, or part of its comment")
-    change_options(k, quick=True)
+    change_options(k)
     k.set_defaults(func=cmd_user_key)
     k = keys.add_parser("list", help="a user's keys: fingerprint and comment")
     k.add_argument("user")
@@ -1326,7 +1305,7 @@ def build_parser():
                                ("removed", "remove", "block login and jobs for good; the username is never reused")]:
         q = users.add_parser(verb, help=text)
         q.add_argument("user")
-        change_options(q, quick=True)
+        change_options(q)
         q.set_defaults(func=cmd_user_status(status))
     q = users.add_parser("show", help="one user: account, keys, and each price with where it comes from")
     q.add_argument("user")
@@ -1357,7 +1336,7 @@ def build_parser():
     q.add_argument("customer")
     q.add_argument("field")
     q.add_argument("value")
-    change_options(q, quick=True)
+    change_options(q)
     q.set_defaults(func=cmd_customer_set)
     q = customers.add_parser("list", help="list customers")
     q.add_argument("--json", action="store_true")

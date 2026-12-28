@@ -1,0 +1,128 @@
+#!/usr/bin/python3
+"""Customers' folders on the storage server (SOP-141): each user's home folder, private to them, with the
+standard shell settings and a link to the guide for AI agents where those are missing; each customer's
+project folder, shared by its users. Installed by Ansible (ansible/roles/customer_storage); run by ./cluster
+apply and the quick sync before cluster-quota (which gives the folders the customer's project ID); tested by
+tests/code/test_customer_folders.py.
+
+Reads what's wanted as JSON on stdin:
+  {"base": "/raiddrive/cluster",
+   "customers": [{"code": "c4821", "gid": 20001}],
+   "users": [{"name": "kx47", "uid": 10101, "gid": 20001}]}
+
+  - <base>/home/<user>: the user's, the customer's group, 0700
+  - in it, only where nothing of that name is there: .bashrc, .bash_profile, .bash_logout from /etc/skel (the
+    user's, 0644), and AGENTS.md, a link to /cluster/docs/AGENTS.md (an agent's or the user's own file is never
+    replaced, and the user may delete the link)
+  - <base>/projects/<code>: root's, the customer's group, 2770 (setgid: new files count against the customer)
+Nothing is ever deleted. Prints one line per change, nothing when everything is already right, and after
+changing anything reads it all back (exit 1 if anything is left). --check: report only.
+"""
+
+import json
+import os
+import shutil
+import stat
+import sys
+
+SKEL = "/etc/skel"
+DOTFILES = (".bashrc", ".bash_profile", ".bash_logout")
+AGENTS_GUIDE = "/cluster/docs/AGENTS.md"
+HOME_MODE, PROJECT_MODE, DOTFILE_MODE = 0o700, 0o2770, 0o644
+
+
+class NotSettled(Exception):
+    pass
+
+
+def folder_state(path):
+    try:
+        st = os.lstat(path)
+    except FileNotFoundError:
+        return None
+    if not stat.S_ISDIR(st.st_mode):
+        return {"dir": False}
+    return {"dir": True, "owner": (st.st_uid, st.st_gid), "mode": stat.S_IMODE(st.st_mode)}
+
+
+def plan(want, lexists=os.path.lexists, state=folder_state):
+    """[(description, action)]: ("folder", path, uid, gid, mode), ("dotfile", path, name, uid, gid),
+    ("link", path), ("conflict", text)."""
+    base = want["base"]
+    steps = []
+
+    def folder(path, uid, gid, mode, what):
+        have = state(path)
+        if have is None:
+            steps.append((f"{path}: {what} made", ("folder", path, uid, gid, mode)))
+            return True        # new: everything inside it is new too
+        if not have["dir"]:
+            steps.append((f"{path}: there's a file there, not a folder: fix by hand", ("conflict", path)))
+            return None
+        if have["owner"] != (uid, gid) or have["mode"] != mode:
+            steps.append((f"{path}: owner {have['owner'][0]}:{have['owner'][1]} -> {uid}:{gid}, mode "
+                          f"{have['mode']:o} -> {mode:o}", ("folder", path, uid, gid, mode)))
+        return False
+
+    for u in want["users"]:
+        home = os.path.join(base, "home", u["name"])
+        new = folder(home, int(u["uid"]), int(u["gid"]), HOME_MODE, "home folder")
+        if new is None:
+            continue
+        for name in DOTFILES:
+            if new or not lexists(os.path.join(home, name)):
+                steps.append((f"{home}/{name}: from /etc/skel", ("dotfile", home, name, int(u["uid"]), int(u["gid"]))))
+        if new or not lexists(os.path.join(home, "AGENTS.md")):
+            steps.append((f"{home}/AGENTS.md: link to {AGENTS_GUIDE}", ("link", home)))
+    for c in want["customers"]:
+        folder(os.path.join(base, "projects", c["code"]), 0, int(c["gid"]), PROJECT_MODE, "project folder")
+    return steps
+
+
+def do(action, skel=SKEL):
+    kind = action[0]
+    if kind == "folder":
+        _, path, uid, gid, mode = action
+        if not os.path.lexists(path):
+            os.mkdir(path, 0o700)
+        os.chown(path, uid, gid)
+        os.chmod(path, mode)          # after chown, which clears setgid
+    elif kind == "dotfile":
+        _, home, name, uid, gid = action
+        path = os.path.join(home, name)
+        if not os.path.lexists(path):
+            shutil.copyfile(os.path.join(skel, name), path)
+            os.chown(path, uid, gid)
+            os.chmod(path, DOTFILE_MODE)
+    elif kind == "link":
+        path = os.path.join(action[1], "AGENTS.md")
+        if not os.path.lexists(path):
+            os.symlink(AGENTS_GUIDE, path)
+
+
+def main(argv=None, stdin=None, skel=SKEL, out=print):
+    argv = sys.argv[1:] if argv is None else argv
+    check = "--check" in argv
+    want = json.load(stdin or sys.stdin)
+    steps = plan(want)
+    for description, action in steps:
+        out(description)
+        if not check and action[0] != "conflict":
+            do(action, skel)
+    conflicts = [d for d, a in steps if a[0] == "conflict"]
+    if not check and len(conflicts) < len(steps):        # read everything back: did every change stick?
+        left = [d for d, a in plan(want) if a[0] != "conflict"]
+        if left:
+            raise NotSettled("not settled; still to change: " + "; ".join(left))
+    if conflicts:
+        out("FAILED: " + "; ".join(conflicts))
+        return 1
+    return 0
+
+
+if __name__ == "__main__":
+    try:
+        sys.exit(main())
+    except NotSettled as e:
+        print(f"FAILED: {e}")
+        sys.exit(1)

@@ -1,23 +1,26 @@
-# The quick sync (SOP-210): what ./cluster sync runs, and what ./cluster user set|key|suspend|resume|remove and
-# customer set run after committing customers.yml. Seconds, where ./cluster apply --tags accounts takes minutes.
+# The quick sync (SOP-210): what ./cluster sync runs, and what every ./cluster user and customer command (add,
+# set, key, suspend, resume, remove) runs after committing customers.yml. Seconds, where ./cluster apply --tags
+# accounts takes minutes.
 #
-# Only the steps that a change to an existing customer or user can need, each one command for every customer or
-# user at once. They are the same task files site.yml's roles import, so ./cluster apply and the quick sync can't
-# disagree; tests/live/test_quick_sync.py checks that a full preview finds nothing left to change after one, and
-# tests/code/test_sync_playbook.py that every role tagged "accounts" in site.yml is either here or listed as
-# needed only for new accounts.
+# Everything a customer or user's account needs, and nothing else: each step is one command for every customer
+# or user at once, in the order a new account needs them. They are the same task files site.yml's roles import,
+# so ./cluster apply and the quick sync can't disagree; tests/live/test_quick_sync.py and test_quick_add.py check
+# that a full preview finds nothing left to change after one, and tests/code/test_sync_playbook.py that every
+# task in site.yml that reads the customers is here (or says why not).
 #
-#   on every machine   key files, login shells, expiry       customer_access/logins.yml   (keys, status)
-#   on the head node   Slurm accounts and limits             slurm_accounts               (limits, status)
-#                      job-email addresses                   mail/users.yml               (email, status)
-#                      storage limits                        customer_storage/limits.yml  (storage_gb)
-#                      billing's config, prices, credit      billing/config.yml           (prices, discounts,
-#                      limits                                                              rates.yml, names, roles)
-#   on compute nodes   /scratch limits                       scratch/user_limits.yml      (GPU limits)
+#   every machine    groups and users, fixed IDs           accounts/users.yml           (new accounts)
+#                    key files, login shells, expiry        customer_access/logins.yml   (keys, status)
+#                    sshd's rules for customers' groups     customer_access/sshd.yml     (new customers)
+#   head node        home and project folders               customer_storage/folders.yml (new accounts)
+#                    storage limits                         customer_storage/limits.yml  (storage_gb)
+#                    Slurm accounts and limits              slurm_accounts               (limits, status)
+#                    job-email addresses                    mail/users.yml               (email, status)
+#                    billing's config, prices, credit       billing/config.yml           (prices, discounts,
+#                    limits                                                               rates.yml, names, roles)
+#   login nodes      each user's CPU and memory limits      login_node/user_limits.yml   (new users)
+#   compute nodes    /scratch limits                        scratch/user_limits.yml      (GPU limits)
 #
-# Not here, so a new customer or user needs ./cluster apply --tags accounts (which user add and customer add
-# run): Linux users and groups, sub-ID ranges, home and project folders, login-node limits, sshd's customer
-# groups. A customer or user with no IDs in uids.yml yet is refused before this runs.
+# Customers and users get their IDs (config/uids.yml) from ./cluster before this runs.
 - name: Quick sync
   hosts: all
   become: true
@@ -31,10 +34,32 @@
         accounts: "{{ lookup('file', playbook_dir ~ '/../config/customers.yml') | from_yaml
                       | cluster_accounts(lookup('file', playbook_dir ~ '/../config/uids.yml') | from_yaml) }}"
   tasks:
+    - name: Customers' groups and users
+      ansible.builtin.import_role:
+        name: accounts
+        tasks_from: users
+
     - name: Customers' logins
       ansible.builtin.import_role:
         name: customer_access
         tasks_from: logins
+
+    - name: sshd rules for customers
+      ansible.builtin.import_role:
+        name: customer_access
+        tasks_from: sshd
+
+    - name: Customers' folders
+      ansible.builtin.import_role:
+        name: customer_storage
+        tasks_from: folders
+      when: inventory_hostname in groups['head']
+
+    - name: Storage limits
+      ansible.builtin.import_role:
+        name: customer_storage
+        tasks_from: limits
+      when: inventory_hostname in groups['head']
 
     - name: Slurm accounts and limits
       ansible.builtin.import_role:
@@ -47,17 +72,17 @@
         tasks_from: users
       when: inventory_hostname in groups['head']
 
-    - name: Storage limits
-      ansible.builtin.import_role:
-        name: customer_storage
-        tasks_from: limits
-      when: inventory_hostname in groups['head']
-
     - name: Billing's configuration, prices and credit limits
       ansible.builtin.import_role:
         name: billing
         tasks_from: config
       when: inventory_hostname in groups['head']
+
+    - name: Each user's limits on the login node
+      ansible.builtin.import_role:
+        name: login_node
+        tasks_from: user_limits
+      when: inventory_hostname in groups['login_nodes']
 
     - name: /scratch limits
       ansible.builtin.import_role:

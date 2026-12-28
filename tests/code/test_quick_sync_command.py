@@ -83,13 +83,25 @@ class QuickChanges(unittest.TestCase):
         full = self.cluster("user", "set", "kx47", "max_gpus", "6", "--yes", "--full", CLUSTER_SKIP_CODE_TESTS="")
         self.assertIn("-- code tests", full.stdout)
 
-    def test_new_accounts_still_take_the_full_way(self):
+    def test_new_customers_and_users_take_the_quick_sync_with_their_ids_committed_first(self):
         r = self.cluster("customer", "add", "--name", "New Co", "--yes")
+        self.assertQuick(r)
+        code = [c for c in yaml.safe_load(self.box.read("config/customers.yml"))["customers"] if c not in ("c0001", "c4821")][0]
+        self.assertEqual(self.box.commits()[:2], [f"Give out IDs: {code}=20002", f"Add customer {code}"])
+        with open(self.box.calls + ".customers") as f:
+            self.assertIn(code, yaml.safe_load(f)["customers"], "the sync got the new customer")
+        before = len(self.box.calls_made())
+        r = self.cluster("user", "add", code, "--name", "First", "--email", "f@new.example", "--key", NEW_KEY, "--yes")
+        self.assertQuick(r, before)
+        self.assertTrue(self.box.commits()[0].startswith("Give out IDs: "), self.box.commits()[:2])
+        self.assertIn("Send this to f@new.example", r.stdout, "the welcome message, after the sync")
+        # A test customer's user: its key is made before the sync (the sandbox's own key folder, never /etc).
+        r = self.cluster("customer", "add", "--test", "--name", "Test 2", "--yes")
         self.assertEqual(r.returncode, 0, r.stdout)
-        calls = self.box.calls_made()
-        self.assertEqual(len(calls), 3, calls)
-        self.assertTrue(all("site.yml --tags accounts" in c for c in calls), calls)
-        self.assertIn("Done and settled.", r.stdout)
+        r = self.cluster("user", "add", "c0002", "--name", "T2", "--email", "t2@localhost", "--yes")
+        self.assertEqual(r.returncode, 0, r.stdout)
+        self.assertTrue(os.path.exists(os.path.join(self.box.test_keys, "zz02.pub")))
+        self.assertLess(r.stdout.index("Making an SSH key for test user zz02"), r.stdout.index("-- Quick sync"))
 
     def test_full_still_applies_everything(self):
         r = self.cluster("user", "set", "kx47", "max_gpus", "5", "--yes", "--full")
@@ -114,17 +126,14 @@ class QuickChanges(unittest.TestCase):
         self.assertEqual(self.box.commits()[0], "Set kx47 max_gpus", "the repo still says what's wanted")
         self.assertEqual(self.box.git("status", "--porcelain"), "")
 
-    def test_an_account_without_ids_is_refused_before_anything_is_committed(self):
-        # An apply that never finished: kx47 is in customers.yml but was never given IDs (so never made).
+    def test_an_account_without_ids_gets_them_first(self):
+        # An earlier add that never finished: kx47 is in customers.yml but has no IDs yet. The quick sync makes it.
         self.box.write("config/uids.yml", "groups:\n  c0001: 20000\n  c4821: 20001\nusers:\n  zz01: 10100\n")
         self.box.git("commit", "-qam", "kx47 not made yet")
-        before = self.box.commits()
         r = self.cluster("user", "set", "kx47", "max_gpus", "5", "--yes")
-        self.assertEqual(r.returncode, 2, r.stdout)
-        self.assertIn("user kx47", r.stdout.split("REFUSED")[1])
-        self.assertIn("./cluster apply --tags accounts", r.stdout)
-        self.assertEqual(self.box.commits(), before)
-        self.assertEqual(self.box.calls_made(), [])
+        self.assertQuick(r)
+        self.assertEqual(self.box.commits()[:2], ["Give out IDs: kx47=10101", "Set kx47 max_gpus"])
+        self.assertIn("kx47: 10101", self.box.read("config/uids.yml"))
 
     def test_another_run_changing_the_machines_blocks_it(self):
         with open(os.path.join(self.box.logs, "apply.lock"), "a+") as lock:
@@ -180,15 +189,15 @@ class SyncCommand(unittest.TestCase):
         self.assertIn("uncommitted", r.stdout)
         self.assertEqual(self.box.calls_made(), [])
 
-    def test_a_new_customer_or_user_is_refused(self):
+    def test_a_customer_added_by_hand_gets_its_ids_committed_then_synced(self):
         text = self.box.read("config/customers.yml").replace("customers:\n", "customers:\n  c5555:\n    name: Hand Co\n", 1)
         self.box.write("config/customers.yml", text)
         self.box.git("commit", "-qam", "a customer added by hand")
         r = self.cluster("sync", "--yes")
-        self.assertEqual(r.returncode, 2, r.stdout)
-        self.assertIn("customer c5555", r.stdout)
-        self.assertIn("./cluster apply --tags accounts", r.stdout)
-        self.assertEqual(self.box.calls_made(), [])
+        self.assertEqual(r.returncode, 0, r.stdout)
+        self.assertEqual(self.box.commits()[0], "Give out IDs: c5555=20002")
+        self.assertEqual(len(self.box.calls_made()), 1)
+        self.assertEqual(self.box.git("status", "--porcelain"), "")
 
     def test_bad_prices_are_refused_before_anything_runs(self):
         text = self.box.read("config/customers.yml").replace("    name: Acme\n", "    name: Acme\n    discount_percent: 100\n")

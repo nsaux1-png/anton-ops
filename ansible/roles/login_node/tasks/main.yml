@@ -2,28 +2,9 @@
 # keep the internet (installs, downloads) and SSH and Slurm on the compute nodes, but not the office network,
 # other private ranges, the cluster's BMCs or this machine's admin services. SSH tunnels run as the customer,
 # so the same rules cover them.
-- name: Folder for each customer user's limits
-  ansible.builtin.file:
-    path: "/etc/systemd/system/user-{{ item.uid }}.slice.d"
-    state: directory
-    owner: root
-    group: root
-    mode: "0755"
-  loop: "{{ accounts.users }}"
-  loop_control:
-    label: "{{ item.name }}"
-
+# Each user's limits: one command for everyone (tasks/user_limits.yml, which the quick sync runs too).
 - name: Each customer user's limits on the login node
-  ansible.builtin.template:
-    src: login-limits.conf.j2
-    dest: "/etc/systemd/system/user-{{ item.uid }}.slice.d/50-cluster-login.conf"
-    owner: root
-    group: root
-    mode: "0644"
-  loop: "{{ accounts.users }}"
-  loop_control:
-    label: "{{ item.name }}"
-  notify: Reload systemd
+  ansible.builtin.import_tasks: user_limits.yml
 
 - name: Network rules for customer accounts on the login node
   ansible.builtin.template:

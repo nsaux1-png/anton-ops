@@ -1,0 +1,24 @@
+# Each user's home folder and each customer's project folder on the storage server (SOP-141), in one command.
+# Imported by main.yml (./cluster apply) and by the quick sync (ansible/sync.yml).
+- name: The folders tool (cluster-customer-folders)
+  ansible.builtin.copy:
+    src: cluster-customer-folders
+    dest: /usr/local/sbin/cluster-customer-folders
+    owner: root
+    group: root
+    mode: "0755"
+  register: folders_tool
+
+- name: Home folders (private, with the standard shell settings and the agents' guide) and project folders
+  ansible.builtin.command:
+    cmd: "/usr/local/sbin/cluster-customer-folders{{ ' --check' if ansible_check_mode else '' }}"
+    stdin: >-
+      {{ {'base': '/raiddrive/cluster',
+          'customers': accounts.customers | map('dict2items') | map('selectattr', 'key', 'in', ['code', 'gid'])
+                       | map('items2dict') | list,
+          'users': accounts.users | map('dict2items') | map('selectattr', 'key', 'in', ['name', 'uid', 'gid'])
+                   | map('items2dict') | list} | to_json }}
+  register: folder_changes
+  changed_when: folder_changes.stdout | length > 0
+  check_mode: false
+  when: not (ansible_check_mode and folders_tool is changed)

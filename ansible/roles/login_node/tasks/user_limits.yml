@@ -1,0 +1,22 @@
+# Each customer user's CPU, memory and task limits on the login node (SOP-145), in one command; it reloads systemd
+# itself when one changes. Imported by main.yml (./cluster apply) and by the quick sync (ansible/sync.yml).
+- name: The login-limits tool (cluster-login-limits)
+  ansible.builtin.copy:
+    src: cluster-login-limits
+    dest: /usr/local/sbin/cluster-login-limits
+    owner: root
+    group: root
+    mode: "0755"
+  register: login_limits_tool
+
+- name: Each customer user's limits on the login node (CPU, memory, tasks)
+  ansible.builtin.command:
+    cmd: "/usr/local/sbin/cluster-login-limits{{ ' --check' if ansible_check_mode else '' }}"
+    stdin: >-
+      {{ {'cpu_percent': login_cpu_percent, 'memory': login_memory, 'tasks': login_tasks,
+          'users': accounts.users | map('dict2items') | map('selectattr', 'key', 'in', ['name', 'uid', 'customer'])
+                   | map('items2dict') | list} | to_json }}
+  register: login_limit_changes
+  changed_when: login_limit_changes.stdout | length > 0
+  check_mode: false
+  when: not (ansible_check_mode and login_limits_tool is changed)

@@ -1,0 +1,21 @@
+# sshd's rules for customers (SOP-142): keys only from /etc/ssh/authorized_keys/<user>, no passwords, and test
+# users only from anton and the cluster network. They name every customer's group, so a new customer changes them.
+# Imported by main.yml (./cluster apply) and by the quick sync (ansible/sync.yml); the change is checked by sshd -t
+# and sshd reloaded (running sessions are kept).
+- name: sshd rules for customers
+  ansible.builtin.blockinfile:
+    path: /etc/ssh/sshd_config
+    marker: "# {mark} customer access (managed by Ansible, ansible/roles/customer_access, SOP-142)"
+    insertafter: EOF
+    validate: /usr/sbin/sshd -t -f %s
+    block: |
+      Match Group {{ accounts.customers | map(attribute='code') | join(',') }}
+          AuthorizedKeysFile /etc/ssh/authorized_keys/%u
+          PasswordAuthentication no
+          KbdInteractiveAuthentication no
+      Match User zz* Address *,!127.0.0.1,!::1,!{{ cluster_network }}
+          PubkeyAuthentication no
+          PasswordAuthentication no
+          KbdInteractiveAuthentication no
+      Match all
+  notify: Reload sshd
