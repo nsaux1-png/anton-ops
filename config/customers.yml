@@ -108,3 +108,9 @@ customers:
           - "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIAXrJ+NcKhoqtUXcN4oyKcGsjcHHsLrjB+Yxflob9ze5 nicolas@azulenelabs.com"
         role: "manager"
         max_gpus: 10
+
+  c0004:
+    name: "Test customer 4 (made again by test_quick_add)"
+    test: true
+    storage_gb: 1
+    users: {}
