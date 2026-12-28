@@ -5,6 +5,7 @@ groups:   # one per customer; GID 20000 and up
   c0002: 20001
   c0003: 20002
   c6780: 20003
+  c0004: 20004
 users:    # UID 10100 and up
   zz01: 10100
   zz02: 10101
