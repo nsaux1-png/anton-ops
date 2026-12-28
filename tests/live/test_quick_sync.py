@@ -322,9 +322,9 @@ class QuickSync(unittest.TestCase):
                 self.assertIn("policy", job.stderr.lower())
                 self.assertEqual((assoc(USER)["queued"], assoc(USER)["running"]), ("0", "0"))
                 self.assertNotIn(USER, mail_users())
-                self.assertEqual({k: v for k, v in state()["scratch"].items() if k[1] == USER},
-                                 {k: v for k, v in self.before["scratch"].items() if k[1] == USER},
-                                 "a suspended user's /scratch limit stays")
+                for node in SCRATCH_NODES:   # (state() logs in as zz03 for its prices, which it can't now)
+                    self.assertEqual(scratch_gib(node, USER), self.before["scratch"][(node, USER)],
+                                     "a suspended user's /scratch limit stays")
                 self.put_back()
                 # Back as before: a real login and a job.
                 r = ssh_login(USER, "id -un")

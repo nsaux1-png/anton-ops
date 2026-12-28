@@ -355,6 +355,15 @@ class TextEdits(unittest.TestCase):
         with self.assertRaises(cfg.ConfigError):
             cfg.add_user_text(flow, "c4821", "bt82", {"name": "B", "email": "b@x", "ssh_keys": [KEY]})
 
+    def test_a_user_whose_line_ends_in_a_comment_can_be_changed(self):
+        text = SAMPLE.replace("      kx47:\n", "      kx47:          # why this user is here\n")
+        self.assertIn("# why this user is here", text)
+        out = cfg.set_user_field_text(text, "kx47", "max_gpus", 2)
+        self.assertEqual(cfg.parse(out)["customers"]["c4821"]["users"]["kx47"]["max_gpus"], 2)
+        self.assertIn("      kx47:          # why this user is here\n", out, "the comment stays")
+        out = cfg.add_user_key_text(text, "kx47", PHONE)
+        self.assertIn(PHONE, cfg.parse(out)["customers"]["c4821"]["users"]["kx47"]["ssh_keys"])
+
     def test_set_user_field_replaces_or_adds(self):
         out = cfg.set_user_field_text(SAMPLE, "kx47", "max_gpus", 2)
         self.assertEqual(cfg.parse(out)["customers"]["c4821"]["users"]["kx47"]["max_gpus"], 2)

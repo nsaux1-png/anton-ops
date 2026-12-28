@@ -499,7 +499,8 @@ def _user_line(lines, username):
     top = _find(lines, "customers", 0)
     if top is None:
         raise _layout_error()
-    found = [i for i in range(top + 1, len(lines)) if re.match(rf"^      {re.escape(username)}:\s*$", lines[i])]
+    # The user's line may end in a comment ("zz06:   # tests/live/test_tiers.py ..."): 2026-12-28, user set refused it.
+    found = [i for i in range(top + 1, len(lines)) if re.match(rf"^      {re.escape(username)}:\s*(#.*)?$", lines[i])]
     if len(found) != 1:
         raise ConfigError(f"user {username} isn't in customers.yml (or is listed twice)")
     return found[0]
