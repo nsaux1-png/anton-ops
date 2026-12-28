@@ -242,8 +242,13 @@ class QuickSync(unittest.TestCase):
     def test_nothing_to_change_is_quick_and_says_so(self):
         r, seconds = cluster("sync", "--yes")
         self.assertEqual(r.returncode, 0, r.stdout)
-        self.assertRegex(r.stdout, r"Done in \d+ s: the machines match commit [0-9a-f]+ \(0 changes\)")
+        self.assertRegex(r.stdout, r"Done in \d+ s: the machines match commit [0-9a-f]+ \(\d+ changes?\)")
         self.assertLess(seconds, QUICK_SECONDS)
+        # The one thing that may change with nothing edited: a company's credit limit on the head node, which
+        # moves while its jobs run (cluster-billing sync, which the hourly run repeats).
+        recap = dict(re.findall(r"^(\S+)\s+: ok=\d+\s+changed=(\d+)", r.stdout, re.M))
+        self.assertLessEqual(int(recap.pop(HEAD)), 1, r.stdout)
+        self.assertEqual(set(recap.values()), {"0"}, r.stdout)
         r, _ = cluster("sync", "--dry-run")
         self.assertEqual(r.returncode, 0, r.stdout)
         self.assertIn("Nothing to change.", r.stdout)
