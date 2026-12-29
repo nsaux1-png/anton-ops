@@ -68,7 +68,7 @@ customers:
         email: test-zz06@localhost
         ssh_key_file: /etc/cluster/test-keys/zz06.pub
         max_gpus: 10
-        max_queued_jobs: 3
+        max_queued_jobs: 2
         max_job_days: 1
 
   c0003:
