@@ -9,23 +9,26 @@ The day-to-day way to change who can use the cluster. Each command:
 
 `--dry-run` only shows the change. `--yes` doesn't ask, for cron and agents. Every run is logged (SOP-001).
 
-**How step 3 is done depends on the change:**
-- **A change to an existing customer or user** (`user set`, `user key add|remove`, `user suspend|resume|remove`, `customer set`): the **quick sync**, `ansible/sync.yml`, about 15 to 30 seconds. It runs, once, only the steps such a change can need, each one command for every customer or user at once:
+**Step 3 is the quick sync**, `ansible/sync.yml`: 15 to 20 seconds for any of these commands (it was 8 minutes or more). New customers and users first get their IDs (`config/uids.yml`, committed: "Give out IDs"), and test users their key. Then it runs, once, every step an account needs, each one command for every customer or user at once:
 
-  | Where | What | Tool | For |
-  |---|---|---|---|
-  | every machine | key files, login shells, expiry | `cluster-customer-logins` | keys, suspend, resume, remove |
-  | head node | Slurm accounts and limits | `cluster-slurm-accounts` | GPU and job limits, company totals, suspend |
-  | head node | job-email addresses | (file `/etc/cluster/mail-users`) | email, suspend |
-  | head node | storage limits | `cluster-quota` | storage_gb |
-  | head node | billing's config, prices, credit limits | `cluster-billing sync` | prices, discounts, names, roles |
-  | compute nodes | `/scratch` limits | `cluster-scratch-limits` | GPU limits |
+| Where | What | Tool |
+|---|---|---|
+| every machine | groups and users, fixed IDs, no sub-ID ranges | `cluster-accounts` |
+| every machine | key files, login shells, expiry | `cluster-customer-logins` |
+| every machine | sshd's rules for customers' groups | (`/etc/ssh/sshd_config`, checked by `sshd -t`) |
+| head node | home folders (with the standard shell settings and the agents' guide) and project folders | `cluster-customer-folders` |
+| head node | storage limits | `cluster-quota` |
+| head node | Slurm accounts and limits | `cluster-slurm-accounts` |
+| head node | job-email addresses | (file `/etc/cluster/mail-users`) |
+| head node | billing's config, prices, credit limits | `cluster-billing sync` |
+| login nodes | each user's CPU, memory and task limits | `cluster-login-limits` |
+| compute nodes | `/scratch` limits | `cluster-scratch-limits` |
 
-  No preview and no second check run: each tool reads back what it changed and fails the run if anything didn't stick. No code tests either: the thorough tests run in the test suite (`./cluster test`), not on every change. These are the same task files `./cluster apply` runs, so the two can't disagree; `tests/live/test_quick_sync.py` checks that a full preview finds nothing left after a quick sync.
-- **A new customer or user** (`customer add`, `user add`): the parts of `./cluster apply` that read `customers.yml` (the roles tagged `accounts` in `ansible/site.yml`), with the usual preview, apply and settled check: several minutes. Linux users and groups, home and project folders and login-node limits are only made there.
-- `--full` on any of them applies everything (`./cluster apply`).
+No preview and no second check run: each tool reads back what it changed and fails the run if anything didn't stick, and one that finds an ID it mustn't change (a user or group numbered differently here) stops for a person instead. No code tests either: the thorough tests run in the test suite (`./cluster test`), not on every change. These are the same task files `./cluster apply` runs, so the two can't disagree: `tests/live/test_quick_sync.py` and `test_quick_add.py` check that a full preview finds nothing left after a quick sync, and `tests/code/test_sync_playbook.py` that every Ansible task reading the customers is in it and that no role takes a step per customer or user.
 
-`./cluster sync` runs the quick sync on its own, from the commit: after a hand edit to `customers.yml` or `config/rates.yml` (default prices), commit it, then `./cluster sync` (`--dry-run` to preview). A customer or user with no IDs yet is refused: that needs `./cluster apply --tags accounts`.
+`--full` on any of the commands applies everything (`./cluster apply`) instead.
+
+`./cluster sync` runs the quick sync on its own, from the commit: after a hand edit to `customers.yml` or `config/rates.yml` (default prices), commit it, then `./cluster sync` (`--dry-run` to preview).
 
 ## Commands
 | Task | Command |
@@ -47,22 +50,22 @@ The day-to-day way to change who can use the cluster. Each command:
 - For a new user: their **SSH public key** (it starts with `ssh-ed25519` or `ssh-rsa`), one per device, their name and email.
 
 ## Expected result
-- Quick sync: "Done in N s: the machines match commit …".
-- New customer or user: "Done and settled", and the user can log in with their key: `ssh <username>@<login address>`.
+"Done in N s: the machines match commit …". A new user can log in with their key: `ssh <username>@<login address>`.
 
 ## Checks
 - `./cluster user list` shows the user with a UID.
 - `./cluster test --live -k test_customers`.
-- The quick sync: `./cluster test --live -k test_quick_sync` (about 15 minutes; it changes test customer c0002 and its users zz03 and zz06 on the machines, checks each change everywhere it must reach, then puts everything back and checks that nothing else moved). It also runs in the weekly test run.
+- The quick sync: `./cluster test --live -k test_quick_sync` (about 15 minutes; it changes test customer c0002 and its users zz03 and zz06 on the machines, checks each change everywhere it must reach, then puts everything back and checks that nothing else moved) and `-k test_quick_add` (about 3 minutes; it takes test customer c0004 and its user zz07 off the machines entirely, makes them again with `./cluster sync`, and checks every part came back exactly as before). Both run in the weekly test run.
 
 ## If something goes wrong
 - **"customers.yml has problems":** the message lists each one. Fix them and commit; nothing was changed.
 - **"isn't laid out the way ./cluster edits it":** someone hand-edited the file in another style. Make this change by hand, then `./cluster apply`.
 - **The change committed but the apply failed or was declined:** the file is right; run `./cluster sync` (a change to existing accounts) or `./cluster apply --tags accounts` (a new one) again.
 - **"The quick sync FAILED":** the output names the step and the user. The commit stands, so the repo says what's wanted; fix the cause and run `./cluster sync`, or `./cluster apply --tags accounts` to do it the full way.
-- **"Not on the machines yet" / "New on the machines":** an earlier `user add` or `customer add` didn't finish. `./cluster apply --tags accounts` makes the account, then retry.
+- **"fix by hand" (cluster-accounts):** a group or user on a machine has a different ID from `uids.yml`, or its ID belongs to someone else. Nothing about it was changed. Find out why before changing any ID: files belong to the number, not the name.
 
 ## History
 - 2026-10-20: commands written; 10 end-to-end code tests (`tests/code/test_cluster_users.py`) in a sandbox copy of the repo.
+- 2026-12-28, later: new customers and users take the quick sync too (`cluster-accounts`, `cluster-customer-folders`, `cluster-login-limits`, and sshd's rule for customers' groups in it). `./cluster customer add --test` (c0004) took 20 s, `./cluster user add c0004` (zz07) 19.5 s, and a full preview afterwards found nothing to change. c0004 and zz07 stay, for `tests/live/test_quick_add.py`. No role takes a step per customer or user any more.
 - 2026-12-28: the quick sync. A GPU limit change took 8 minutes (three Ansible passes over about 90 steps, for three changes); now `user set`, `user key`, `user suspend|resume|remove` and `customer set` run `ansible/sync.yml` once, and `./cluster sync` runs it on its own. Key files, shells and expiry (`cluster-customer-logins`) and `/scratch` limits (`cluster-scratch-limits`) became one command each for every user, in place of a step per user, in `./cluster apply` too. Tests: `tests/code/test_quick_sync_command.py`, `test_sync_playbook.py`, `test_customer_logins.py`, `test_scratch_limits.py`, `test_quota.py`; on the cluster, `tests/live/test_quick_sync.py` ([ops log](../ops-log/2026-12-28-quick-sync.md)).
 - 2026-10-21: `customer add --test` (lowest free c0001-c0099) and test users (lowest free zzNN, with a key the next apply makes). The sandbox now fakes `sudo` and keeps its own test-key folder, so code tests never touch `/etc`. **First live use:** `./cluster customer add --test --name "Test customer 3" --storage-gb 25 --max-gpus 2` (c0003), then `./cluster user add c0003 --manager` (zz05). Each committed, gave out IDs, applied and settled. Then `credits grant c0003 50`. As zz05: `test_new_user` 17/17.

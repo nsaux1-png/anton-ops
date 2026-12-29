@@ -26,3 +26,19 @@ Raising Vladimir's GPU limit (`./cluster user set kh60 max_gpus 10`, [ops log](2
 
 ## Next
 `user add` and `customer add` (todo item 5): about 8 minutes still.
+
+## Later the same day: new customers and users too
+The owner: "yes go" (make `user add` and `customer add` shorter as well).
+
+### Done
+- **Three more tools**, one call for everyone, each reading back what it changed: `cluster-accounts` (groups and users with their fixed IDs, no sub-ID ranges; in place of Ansible's group and user modules and a step per user; a new user is made locked and `cluster-customer-logins` opens it; an ID that differs from `uids.yml`, or belongs to someone else, stops the run for a person instead of being changed), `cluster-customer-folders` (home folders with the standard shell settings and the agents' guide where missing, project folders; in place of four steps per user) and `cluster-login-limits` (each user's login-node limits, the same bytes the template wrote, so the switch rewrote nothing).
+- sshd's rule for customers' groups moved to its own task file, which the quick sync runs: a new customer's users can't log in without it.
+- `./cluster` gives out IDs (committing `uids.yml`) and makes test users' keys before every quick sync, so `user add`, `customer add`, and `./cluster sync` after a hand-added account all take the quick sync. No role in `site.yml` takes a step per customer or user any more; `test_sync_playbook` checks that, and that every task reading the customers is in the quick sync (one listed exception, `admin_access`'s cleanup of key files, with the reason).
+- Before deploying, the three tools in `--check` on anton and douglas1 found nothing to change. Deployed with `./cluster apply --tags accounts --yes` (`20261228-152740-apply.log`, settled, 328 s; the same apply took 435 s in the morning).
+- **Proved with the real commands:** `./cluster customer add --test --name "Test customer 4 (made again by test_quick_add)" --storage-gb 1 --yes` → **c0004**, 20 s; `./cluster user add c0004 --name "Test user 7 (made again by test_quick_add)" --email test-zz07@localhost --yes` → **zz07**, 19.5 s. zz07 logged in (home folder, shell settings, the guide, the project folder) and submitted a job; a full preview afterwards: "Nothing to change". Both stay, for the test below.
+- **A bug the new test found** (from before today): `cluster-slurm-accounts` decided whether a Slurm account existed by `sacctmgr show account`, which still lists an account whose association on the cluster is gone; it then skipped adding it, and adding the user failed. It now looks for the account's association on the cluster. Code test added; deployed (`20261228-153954-apply.log`), which also made c0004 and zz07 whole again after the failed run.
+
+### Tests
+- Code: 341 pass. New: `test_accounts_tool.py`, `test_customer_folders.py`, `test_login_limits.py`; `test_quick_sync_command.py` now has adds taking the quick sync with IDs committed first.
+- Live, new: `tests/live/test_quick_add.py`. It takes c0004 and zz07 off every machine (Slurm associations and the credit QOS, the user and group, key file, home and project folders, storage, `/scratch` and login-node limits, the job-email line), checks they're gone, makes them again with `./cluster sync` (15 s, 11 changes), and checks every part is exactly as before, a real login and a job, and that a full preview finds nothing to change. First run: the Slurm bug above; second run: pass (`20261228-154523-test.log`).
+- Full suite (`./cluster test`, `20261228-154850-test.log`, 45 min): 341 code tests and 283 live tests pass; the same 2 unrelated skips (GROMACS held back; the preemption test needs every GPU and douglas1 was running customers' jobs).
