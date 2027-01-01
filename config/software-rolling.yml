@@ -13,3 +13,13 @@ rolling:
   from: 2026.11.1
   status: default
   tested: '2026-12-01'
+- name: ml
+  version: '2027.01'
+  from: '2026.11'
+  status: candidate
+  tested: null
+- name: chem
+  version: '2027.01'
+  from: 2026.11.1
+  status: candidate
+  tested: null
